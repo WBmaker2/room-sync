@@ -1,6 +1,8 @@
 import {
   BookingItem,
+  BookingRequest,
   DayOfWeek,
+  NoiseLevel,
   PriorityLevel,
   RoomSpec,
   SemesterMeta,
@@ -25,6 +27,10 @@ export const SAMPLE_ROOMS: RoomSpec[] = [
     managerDept: '미래정보부',
     contactExt: '내선 301',
     allowExternalOpen: false,
+    turnaroundBufferMin: 5,
+    noiseZone: 'main-3f',
+    isQuietRoom: false,
+    hourlyFeeWon: 0,
     usageRules: [
       '수업 종료 후 PC 전원 종료 및 마우스·키보드 정돈 필수',
       '음식물 및 음료 반입 절대 금지 (장비 손상 예방)',
@@ -42,6 +48,10 @@ export const SAMPLE_ROOMS: RoomSpec[] = [
     managerDept: '자연과학부',
     contactExt: '내선 201',
     allowExternalOpen: false,
+    turnaroundBufferMin: 10,
+    noiseZone: 'science-2f',
+    isQuietRoom: false,
+    hourlyFeeWon: 0,
     usageRules: [
       '실험 전 보안경 착용 및 안전 수칙 지도 필수',
       '실험 폐수·시약은 지정 폐수통에 분리 배출',
@@ -59,6 +69,10 @@ export const SAMPLE_ROOMS: RoomSpec[] = [
     managerDept: '자연과학부',
     contactExt: '내선 202',
     allowExternalOpen: false,
+    turnaroundBufferMin: 10,
+    noiseZone: 'science-2f',
+    isQuietRoom: false,
+    hourlyFeeWon: 0,
     usageRules: [
       '전자칠판 및 센서 실험기구 사용 후 충전 거치대 반납',
       '실험대 정리 및 환기팬 가동 후 퇴실',
@@ -76,6 +90,10 @@ export const SAMPLE_ROOMS: RoomSpec[] = [
     managerDept: '교무기획부',
     contactExt: '내선 401',
     allowExternalOpen: true,
+    turnaroundBufferMin: 10,
+    noiseZone: 'main-4f',
+    isQuietRoom: false,
+    hourlyFeeWon: 35000,
     usageRules: [
       '무선 마이크 사용 후 충전기 거치 및 음향 콘솔 메인 전원 OFF',
       '외부 강사 노트북 연결(HDMI/USB-C)은 행사 15분 전 사전 점검',
@@ -93,6 +111,10 @@ export const SAMPLE_ROOMS: RoomSpec[] = [
     managerDept: '예술체육부',
     contactExt: '내선 205',
     allowExternalOpen: false,
+    turnaroundBufferMin: 5,
+    noiseZone: 'annex-arts',
+    isQuietRoom: false,
+    hourlyFeeWon: 0,
     usageRules: [
       '그랜드피아노 덮개 닫기 및 악기 위 물건 적치 금지',
       '타악기·리코더·보면대는 사용 후 교구장 원위치 정돈',
@@ -110,6 +132,10 @@ export const SAMPLE_ROOMS: RoomSpec[] = [
     managerDept: '예술체육부',
     contactExt: '내선 305',
     allowExternalOpen: false,
+    turnaroundBufferMin: 10,
+    noiseZone: 'annex-arts',
+    isQuietRoom: false,
+    hourlyFeeWon: 0,
     usageRules: [
       '물감·아크릴 세척 시 개수대 거름망 확인 및 주변 정리',
       '칼·조각도 등 날카로운 공구는 교사 확인 후 수량 반납',
@@ -127,6 +153,10 @@ export const SAMPLE_ROOMS: RoomSpec[] = [
     managerDept: '예술체육부',
     contactExt: '내선 501',
     allowExternalOpen: true,
+    turnaroundBufferMin: 15,
+    noiseZone: 'gym-zone',
+    isQuietRoom: false,
+    hourlyFeeWon: 45000,
     usageRules: [
       '실내 전용 운동화 착용 필수 (외부 신발·구두 출입 엄금)',
       '체육 교구 및 방송 장비 사용 후 관리 교사 확인 및 원위치',
@@ -144,6 +174,11 @@ export const SAMPLE_ROOMS: RoomSpec[] = [
     managerDept: '예술체육부',
     contactExt: '내선 501',
     allowExternalOpen: true,
+    turnaroundBufferMin: 0,
+    noiseZone: 'outdoor',
+    isQuietRoom: false,
+    weatherFallbackRoomIds: ['gym', 'multi-room', 'av-hall'],
+    hourlyFeeWon: 25000,
     usageRules: [
       '미세먼지 나쁨·우천·폭염 특보 시 실내 대체 공간(강당) 전환',
       '골대 매달리기 금지 및 사용 후 체육 용품 창고 반납',
@@ -161,6 +196,10 @@ export const SAMPLE_ROOMS: RoomSpec[] = [
     managerDept: '교육연구부',
     contactExt: '내선 208',
     allowExternalOpen: true,
+    turnaroundBufferMin: 10,
+    noiseZone: 'main-2f',
+    isQuietRoom: false,
+    hourlyFeeWon: 30000,
     usageRules: [
       '접이식 책상·의자 재배치 후 기본 대형(강의식) 원상 복구',
       '전자칠판·화상회의 카메라 전원 종료 확인',
@@ -178,6 +217,10 @@ export const SAMPLE_ROOMS: RoomSpec[] = [
     managerDept: '도서정보부',
     contactExt: '내선 108',
     allowExternalOpen: true,
+    turnaroundBufferMin: 5,
+    noiseZone: 'annex-arts',
+    isQuietRoom: true,
+    hourlyFeeWon: 20000,
     usageRules: [
       '도서관 인접 구역이므로 과도한 소음 자제 및 출입문 정숙 개폐',
       '크롬북·노트북 충전함 반납 및 HDMI 케이블 정돈',
@@ -214,6 +257,7 @@ function makeBooking(
   attendees: number,
   requiredEquipment: string[],
   notes?: string,
+  noiseLevel?: NoiseLevel,
 ): BookingItem {
   const [startMin, endMin] = P[slot];
   return {
@@ -230,6 +274,8 @@ function makeBooking(
     attendees,
     requiredEquipment,
     notes,
+    recurrence: 'weekly',
+    noiseLevel: noiseLevel ?? (roomId === 'music-room' ? 'loud' : 'normal'),
   };
 }
 
@@ -239,7 +285,7 @@ function makeBooking(
  * - P2 학사행사: 10건
  * - P3 방과후·늘봄·동아리: 26건
  * - P4 외부개방: 8건
- * - 의도적 시간 겹침 충돌 6건 + 의도적 장비/정원 위반 2건 = 총 8건 충돌 포함
+ * - 의도적 시간 겹침 충돌 6건 + 의도적 장비/정원 위반 2건 = 총 8건 치명 충돌 포함
  *   (모든 충돌은 P1 불변성을 유지하며 대안 A/B 모두 충돌 0건 해소 가능)
  */
 export function createSampleBookings(): BookingItem[] {
@@ -256,6 +302,7 @@ export function createSampleBookings(): BookingItem[] {
     attendees: number,
     requiredEquipment: string[],
     notes?: string,
+    noiseLevel?: NoiseLevel,
   ) => {
     items.push(
       makeBooking(
@@ -270,14 +317,12 @@ export function createSampleBookings(): BookingItem[] {
         attendees,
         requiredEquipment,
         notes,
+        noiseLevel,
       ),
     );
   };
 
-  // ------------------------------------------------------------------
-  // 1. P1 정규수업 (절대 고정, 76건) — 10개 공간 중 8개 수업 공간에 고르게 배치
-  // ------------------------------------------------------------------
-  // AI정보실 (12건)
+  // 1. P1 정규수업 (절대 고정, 76건)
   const aiSlots: Array<[DayOfWeek, SlotKey, string]> = [
     ['mon', 'p1', '1-1 정보(파이썬 기초)'],
     ['mon', 'p2', '1-2 정보(파이썬 기초)'],
@@ -296,7 +341,6 @@ export function createSampleBookings(): BookingItem[] {
     push('ai-lab', d, s, t, '미래정보부', '김서준', 1, 28, ['PC실습', '빔프로젝터']);
   }
 
-  // 과학실1 (11건)
   const sci1Slots: Array<[DayOfWeek, SlotKey, string]> = [
     ['mon', 'p2', '1-1 과학실험(밀도)'],
     ['mon', 'p5', '2-1 화학실험(산염기)'],
@@ -314,7 +358,6 @@ export function createSampleBookings(): BookingItem[] {
     push('sci-1', d, s, t, '자연과학부', '이현아', 1, 29, ['실험대', '빔프로젝터']);
   }
 
-  // 과학실2 (10건)
   const sci2Slots: Array<[DayOfWeek, SlotKey, string]> = [
     ['mon', 'p1', '2-4 생명과학(세포관찰)'],
     ['mon', 'p3', '3-2 지구과학(천체)'],
@@ -331,7 +374,6 @@ export function createSampleBookings(): BookingItem[] {
     push('sci-2', d, s, t, '자연과학부', '박도윤', 1, 28, ['실험대', '전자칠판']);
   }
 
-  // 음악실 (10건)
   const musicSlots: Array<[DayOfWeek, SlotKey, string]> = [
     ['mon', 'p2', '1-3 음악(가창실기)'],
     ['mon', 'p4', '2-2 음악(기악합주)'],
@@ -345,10 +387,9 @@ export function createSampleBookings(): BookingItem[] {
     ['fri', 'p6', '2-4 음악(실기평가)'],
   ];
   for (const [d, s, t] of musicSlots) {
-    push('music-room', d, s, t, '예술체육부', '최지민', 1, 30, ['피아노']);
+    push('music-room', d, s, t, '예술체육부', '최지민', 1, 30, ['피아노'], undefined, 'loud');
   }
 
-  // 미술실 (10건)
   const artSlots: Array<[DayOfWeek, SlotKey, string]> = [
     ['mon', 'p1', '1-5 미술(수채화)'],
     ['mon', 'p3', '2-3 미술(조소실습)'],
@@ -365,7 +406,6 @@ export function createSampleBookings(): BookingItem[] {
     push('art-room', d, s, t, '예술체육부', '한소율', 1, 30, ['미술작업대']);
   }
 
-  // 강당(체육관) 정규 체육 (10건)
   const gymSlots: Array<[DayOfWeek, SlotKey, string]> = [
     ['mon', 'p1', '2-1 체육(배드민턴)'],
     ['mon', 'p3', '1-4 체육(배구기초)'],
@@ -379,10 +419,9 @@ export function createSampleBookings(): BookingItem[] {
     ['fri', 'p5', '2-4 체육(체력측정)'],
   ];
   for (const [d, s, t] of gymSlots) {
-    push('gym', d, s, t, '예술체육부', '오민석', 1, 32, ['체육시설']);
+    push('gym', d, s, t, '예술체육부', '오민석', 1, 32, ['체육시설'], undefined, 'loud');
   }
 
-  // 운동장 정규 체육 (8건)
   const fieldSlots: Array<[DayOfWeek, SlotKey, string]> = [
     ['mon', 'p2', '3-1 체육(축구전술)'],
     ['mon', 'p5', '1-1 체육(육상단거리)'],
@@ -394,35 +433,29 @@ export function createSampleBookings(): BookingItem[] {
     ['fri', 'p3', '1-4 체육(축구기초)'],
   ];
   for (const [d, s, t] of fieldSlots) {
-    push('playground', d, s, t, '예술체육부', '오민석', 1, 32, ['체육시설']);
+    push('playground', d, s, t, '예술체육부', '오민석', 1, 32, ['체육시설'], undefined, 'loud');
   }
 
-  // 시청각실·도서관 세미나실 정규 협력수업 (5건)
   push('av-hall', 'mon', 'p3', '3학년 합동 역사특강', '사회과', '신동우', 1, 85, ['빔프로젝터', '음향·마이크']);
   push('av-hall', 'thu', 'p3', '2학년 영어연극 합동수업', '영어과', '임수빈', 1, 65, ['빔프로젝터', '음향·마이크']);
-  push('lib-seminar', 'mon', 'p4', '1-2 국어 독서토론수업', '국어과', '윤서연', 1, 28, ['전자칠판']);
-  push('lib-seminar', 'wed', 'p3', '2-1 사회 프로젝트발표', '사회과', '신동우', 1, 30, ['빔프로젝터']);
-  push('lib-seminar', 'fri', 'p1', '3-2 국어 미디어리터러시', '국어과', '윤서연', 1, 28, ['PC실습', '전자칠판']);
+  push('lib-seminar', 'mon', 'p4', '1-2 국어 독서토론수업', '국어과', '윤서연', 1, 28, ['전자칠판'], undefined, 'quiet');
+  push('lib-seminar', 'wed', 'p3', '2-1 사회 프로젝트발표', '사회과', '신동우', 1, 30, ['빔프로젝터'], undefined, 'quiet');
+  push('lib-seminar', 'fri', 'p1', '3-2 국어 미디어리터러시', '국어과', '윤서연', 1, 28, ['PC실습', '전자칠판'], undefined, 'quiet');
 
-  // ------------------------------------------------------------------
   // 2. P2 학사행사·공식시험 (10건)
-  // ------------------------------------------------------------------
   push('av-hall', 'wed', 'p6', '3학년 고입 진로진학 특강', '진로진학부', '정유진', 2, 110, ['빔프로젝터', '음향·마이크'], '외부 입학사정관 초청');
   push('gym', 'thu', 'af1', '2학기 학부모총회 무대 리허설', '교무기획부', '정유진', 2, 140, ['음향·마이크', '무대조명'], '총회 전일 리허설');
   push('multi-room', 'mon', 'p6', '교직원 AI에듀테크 연수', '교육연구부', '강태현', 2, 65, ['빔프로젝터', '음향·마이크']);
   push('av-hall', 'fri', 'p4', '학교폭력 예방교육(1학년)', '학생생활부', '조민재', 2, 115, ['빔프로젝터', '음향·마이크']);
   push('gym', 'wed', 'p5', '전교 학생자치 대의원회', '학생자치부', '조민재', 2, 180, ['음향·마이크']);
   push('multi-room', 'thu', 'p2', '수업나눔 공개수업 협의회', '교육연구부', '강태현', 2, 42, ['빔프로젝터', '화상회의']);
-  push('playground', 'fri', 'p6', '전교생 지진·화재 대피훈련', '안전생활부', '조민재', 2, 520, ['음향·마이크']);
-  push('lib-seminar', 'tue', 'p4', '영재학급 선발 구술면접', '자연과학부', '이현아', 2, 32, ['전자칠판']);
+  push('playground', 'fri', 'p6', '전교생 지진·화재 대피훈련', '안전생활부', '조민재', 2, 520, ['음향·마이크'], undefined, 'loud');
+  push('lib-seminar', 'tue', 'p4', '영재학급 선발 구술면접', '자연과학부', '이현아', 2, 32, ['전자칠판'], undefined, 'quiet');
   push('multi-room', 'fri', 'p5', '학교운영위원회 정기회의', '행정실', '송미경', 2, 24, ['화상회의', '빔프로젝터']);
-  // [의도적 위반 #7: 정원 초과] 도서관 세미나실(최대 48명)에 75명 배정 -> 다목적실(90명) 또는 시청각실(120명)로 이동 필요
+  // [의도적 위반 #7: 정원 초과]
   push('lib-seminar', 'tue', 'p6', '2학년 진로체험 사전설명회', '진로진학부', '정유진', 2, 75, ['빔프로젝터', '전자칠판'], '예상 인원 75명 증가로 공간 검토 필요');
 
-  // ------------------------------------------------------------------
-  // 3. P3 방과후·늘봄·창체 동아리 (26건)
-  // ------------------------------------------------------------------
-  // 정상 배치 P3 (19건)
+  // 3. P3 방과후·늘봄·창체 동아리 (25건)
   push('ai-lab', 'mon', 'af1', '방과후 파이썬 코딩반', '방과후교육부', '김서준', 3, 24, ['PC실습', '빔프로젝터']);
   push('ai-lab', 'wed', 'af1', '늘봄 AI창의융합 교실', '늘봄지원실', '김서준', 3, 22, ['PC실습']);
   push('ai-lab', 'thu', 'af1', '방과후 정보올림피아드반', '방과후교육부', '김서준', 3, 20, ['PC실습']);
@@ -431,45 +464,84 @@ export function createSampleBookings(): BookingItem[] {
   push('sci-1', 'wed', 'af1', '과학발명 동아리', '창체동아리부', '이현아', 3, 18, ['실험대']);
   push('sci-2', 'tue', 'af1', '방과후 물리실험 심화반', '방과후교육부', '박도윤', 3, 18, ['실험대']);
   push('sci-2', 'thu', 'af1', '환경생태 탐구 동아리', '창체동아리부', '박도윤', 3, 22, ['실험대', '빔프로젝터']);
-  push('music-room', 'mon', 'af1', '방과후 오케스트라 현악반', '방과후교육부', '최지민', 3, 26, ['피아노']);
-  push('music-room', 'wed', 'af1', '밴드·보컬 동아리', '창체동아리부', '최지민', 3, 18, ['음향·마이크', '피아노']);
+  push('music-room', 'mon', 'af1', '방과후 오케스트라 현악반', '방과후교육부', '최지민', 3, 26, ['피아노'], undefined, 'loud');
+  push('music-room', 'wed', 'af1', '밴드·보컬 동아리', '창체동아리부', '최지민', 3, 18, ['음향·마이크', '피아노'], undefined, 'loud');
   push('art-room', 'tue', 'af1', '방과후 웹툰·일러스트반', '방과후교육부', '한소율', 3, 24, ['미술작업대', '빔프로젝터']);
   push('art-room', 'fri', 'af1', '도예·공예 창체동아리', '창체동아리부', '한소율', 3, 22, ['미술작업대']);
-  push('gym', 'mon', 'af1', '학교스포츠클럽 농구부', '예술체육부', '오민석', 3, 30, ['체육시설']);
-  push('gym', 'tue', 'af1', '학교스포츠클럽 배구부', '예술체육부', '오민석', 3, 28, ['체육시설']);
-  push('playground', 'tue', 'af1', '방과후 유소년 축구반', '방과후교육부', '오민석', 3, 34, ['체육시설']);
-  push('playground', 'thu', 'af1', '육상부 방과후 훈련', '예술체육부', '오민석', 3, 24, ['체육시설']);
+  push('gym', 'mon', 'af1', '학교스포츠클럽 농구부', '예술체육부', '오민석', 3, 30, ['체육시설'], undefined, 'loud');
+  push('gym', 'tue', 'af1', '학교스포츠클럽 배구부', '예술체육부', '오민석', 3, 28, ['체육시설'], undefined, 'loud');
+  push('playground', 'tue', 'af1', '방과후 유소년 축구반', '방과후교육부', '오민석', 3, 34, ['체육시설'], undefined, 'loud');
+  push('playground', 'thu', 'af1', '육상부 방과후 훈련', '예술체육부', '오민석', 3, 24, ['체육시설'], undefined, 'loud');
   push('multi-room', 'tue', 'af2', '늘봄 보드게임·토론교실', '늘봄지원실', '강태현', 3, 28, ['빔프로젝터']);
   push('multi-room', 'wed', 'af2', '영어토론(디베이트) 동아리', '창체동아리부', '임수빈', 3, 26, ['빔프로젝터', '음향·마이크']);
-  push('lib-seminar', 'thu', 'af2', '독서인문 동아리(책마루)', '도서정보부', '윤서연', 3, 24, ['빔프로젝터']);
+  push('lib-seminar', 'thu', 'af2', '독서인문 동아리(책마루)', '도서정보부', '윤서연', 3, 24, ['빔프로젝터'], undefined, 'quiet');
 
-  // [의도적 충돌 #1: 시간 겹침] 수 6교시 시청각실 (P2 3학년 진로진학 특강 vs P3 방송반 영상편집 워크숍)
+  // [의도적 충돌 #1~#5 + 장비 위반 #8]
   push('av-hall', 'wed', 'p6', '방송반(HBS) 영상편집·음향 워크숍', '창체동아리부', '장하늘', 3, 32, ['빔프로젝터', '음향·마이크'], '정규 동아리 시간 시청각실 중복 신청');
-  // [의도적 충돌 #2: 시간 겹침] 화 5교시 AI정보실 (P1 3-1 정보수업 vs P3 AI로봇 영재동아리)
   push('ai-lab', 'tue', 'p5', 'AI로봇 자율탐구 동아리', '창체동아리부', '김서준', 3, 20, ['PC실습', '빔프로젝터'], '정규수업과 시간 겹침 발생');
-  // [의도적 충돌 #3: 시간 겹침] 목 방과후1 강당 (P2 학부모총회 리허설 vs P3 배드민턴부)
-  push('gym', 'thu', 'af1', '방과후 배드민턴 동아리', '방과후교육부', '오민석', 3, 26, ['체육시설'], '학부모총회 리허설과 중복');
-  // [의도적 충돌 #4: 시간 겹침] 금 6교시 음악실 (P1 2-4 음악 실기평가 vs P3 합창 동아리)
-  push('music-room', 'fri', 'p6', '교내 합창동아리 정기연습', '창체동아리부', '최지민', 3, 28, ['피아노'], '2-4 실기평가와 중복');
-  // [의도적 충돌 #5: 시간 겹침] 월 방과후2 다목적실 (P3 늘봄 창의융합 vs P4 지역주민 디지털교실)
+  push('gym', 'thu', 'af1', '방과후 배드민턴 동아리', '방과후교육부', '오민석', 3, 26, ['체육시설'], '학부모총회 리허설과 중복', 'loud');
+  push('music-room', 'fri', 'p6', '교내 합창동아리 정기연습', '창체동아리부', '최지민', 3, 28, ['피아노'], '2-4 실기평가와 중복', 'loud');
   push('multi-room', 'mon', 'af2', '늘봄 창의미디어 교실', '늘봄지원실', '강태현', 3, 30, ['빔프로젝터', '음향·마이크']);
-  // [의도적 위반 #8: 필수 장비 미충족] 목 6교시 미술실에 'PC실습' 필수인 디지털드로잉 동아리 배정
   push('art-room', 'thu', 'p6', '디지털 일러스트·PC드로잉 동아리', '창체동아리부', '한소율', 3, 24, ['PC실습', '빔프로젝터'], '미술실에 PC실습 장비 없음');
 
-  // ------------------------------------------------------------------
-  // 4. P4 외부 기관·지역사회 개방 (8건)
-  // ------------------------------------------------------------------
-  push('gym', 'mon', 'ev1', '지역생활체육 배드민턴 클럽', '행정실(외부개방)', '송미경', 4, 48, ['체육시설']);
+  // 4. P4 외부 기관·지역사회 개방 (8건 + 수 야간 P3 1건)
+  push('gym', 'mon', 'ev1', '지역생활체육 배드민턴 클럽', '행정실(외부개방)', '송미경', 4, 48, ['체육시설'], undefined, 'loud');
   push('gym', 'tue', 'ev1', '한빛동 주민 탁구동호회', '행정실(외부개방)', '송미경', 4, 36, ['체육시설']);
-  push('gym', 'thu', 'ev1', '지역생활체육 농구동호회', '행정실(외부개방)', '송미경', 4, 40, ['체육시설']);
-  push('playground', 'sat', 'p1', '지역 유소년 축구교실 개방', '행정실(외부개방)', '송미경', 4, 60, ['체육시설']);
-  push('playground', 'sat', 'p3', '구청 생활체육 조기축구회', '행정실(외부개방)', '송미경', 4, 45, ['체육시설']);
+  push('gym', 'thu', 'ev1', '지역생활체육 농구동호회', '행정실(외부개방)', '송미경', 4, 40, ['체육시설'], undefined, 'loud');
+  push('playground', 'sat', 'p1', '지역 유소년 축구교실 개방', '행정실(외부개방)', '송미경', 4, 60, ['체육시설'], undefined, 'loud');
+  push('playground', 'sat', 'p3', '구청 생활체육 조기축구회', '행정실(외부개방)', '송미경', 4, 45, ['체육시설'], undefined, 'loud');
   push('av-hall', 'sat', 'p2', '지역 학부모 평생교육 특강', '행정실(외부개방)', '송미경', 4, 95, ['빔프로젝터', '음향·마이크']);
-  // [의도적 충돌 #5 상대편] 월 방과후2 다목적실 P4 (P3 늘봄 창의미디어와 충돌)
   push('multi-room', 'mon', 'af2', '지역주민 디지털 문해교실', '행정실(외부개방)', '송미경', 4, 35, ['빔프로젝터', '음향·마이크']);
-  // [의도적 충돌 #6: 시간 겹침] 수 야간 강당 (P3 스포츠클럽 야간훈련 vs P4 생활체육 배드민턴)
-  push('gym', 'wed', 'ev1', '학교스포츠클럽 대회전 야간훈련', '예술체육부', '오민석', 3, 28, ['체육시설'], '시대회 대비 특별훈련');
-  push('gym', 'wed', 'ev1', '한빛구 배드민턴 연합회 개방', '행정실(외부개방)', '송미경', 4, 42, ['체육시설'], '정기 야간 개방');
+  push('gym', 'wed', 'ev1', '학교스포츠클럽 대회전 야간훈련', '예술체육부', '오민석', 3, 28, ['체육시설'], '시대회 대비 특별훈련', 'loud');
+  push('gym', 'wed', 'ev1', '한빛구 배드민턴 연합회 개방', '행정실(외부개방)', '송미경', 4, 42, ['체육시설'], '정기 야간 개방', 'loud');
 
   return items;
+}
+
+/**
+ * Phase C: 교직원 대관 신청 승인함 초기 샘플 요청 2건
+ */
+export function createSampleRequests(): BookingRequest[] {
+  return [
+    {
+      id: 'req-001',
+      status: 'pending',
+      submittedAt: '2026-09-02T09:15:00+09:00',
+      purpose: '2학년 독서·토론 연합 프로젝트 발표회 (외부 작가 초청)',
+      booking: {
+        roomId: 'multi-room',
+        day: 'thu',
+        startMin: 880, // 6교시 14:40
+        endMin: 990,   // 7교시 16:30 (2교시 연강)
+        title: '2학년 작가와의 만남(연강)',
+        department: '도서정보부',
+        requester: '윤서연',
+        priority: 2,
+        attendees: 70,
+        requiredEquipment: ['빔프로젝터', '음향·마이크'],
+        recurrence: 'single_date',
+        specificDate: '2026-09-10',
+        notes: '6~7교시 2시간 연강 진행',
+      },
+    },
+    {
+      id: 'req-002',
+      status: 'pending',
+      submittedAt: '2026-09-02T11:40:00+09:00',
+      purpose: '금요일 방과후 AI 영상편집 특강(희망 인원 26명)',
+      booking: {
+        roomId: 'lib-seminar',
+        day: 'fri',
+        startMin: 990,
+        endMin: 1050,
+        title: '방과후 생성형AI 영상제작반',
+        department: '미래정보부',
+        requester: '김서준',
+        priority: 3,
+        attendees: 26,
+        requiredEquipment: ['PC실습', '빔프로젝터'],
+        recurrence: 'weekly',
+      },
+    },
+  ];
 }

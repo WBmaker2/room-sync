@@ -1,7 +1,9 @@
 import React, { useMemo, useState } from 'react';
 import {
   AlertOctagon,
+  AlertTriangle,
   Building2,
+  Calendar,
   CalendarDays,
   GripVertical,
   LayoutGrid,
@@ -20,8 +22,10 @@ import {
   PriorityLevel,
   RoomConflict,
   RoomSpec,
+  SemesterMeta,
   TIME_SLOT_PRESETS,
   WEEKDAY_ORDER,
+  addDaysToDateStr,
   formatTimeRange,
 } from '../types/roomSync';
 import { intervalsOverlap } from '../services/scheduler/roomConflictDetector';
@@ -33,6 +37,9 @@ interface WeeklyRoomGridBoardProps {
   bookings: BookingItem[];
   conflicts: RoomConflict[];
   conflictsByBookingId: Map<string, RoomConflict[]>;
+  semesterMeta: SemesterMeta;
+  activeWeekMonday: string | null;
+  onChangeActiveWeek: (weekMonday: string | null) => void;
   selectedRoomId: string;
   onSelectRoom: (roomId: string) => void;
   viewMode: BoardViewMode;
@@ -58,6 +65,8 @@ const CONFLICT_TYPE_SHORT: Record<RoomConflict['type'], string> = {
   equipment_missing: '장비 부족',
   external_restricted: '개방 제한',
   invalid_room: '공간 오류',
+  buffer_violation: '버퍼 부족',
+  noise_interference: '소음 주의',
 };
 
 export const WeeklyRoomGridBoard: React.FC<WeeklyRoomGridBoardProps> = ({
@@ -65,6 +74,9 @@ export const WeeklyRoomGridBoard: React.FC<WeeklyRoomGridBoardProps> = ({
   bookings,
   conflicts,
   conflictsByBookingId,
+  semesterMeta,
+  activeWeekMonday,
+  onChangeActiveWeek,
   selectedRoomId,
   onSelectRoom,
   viewMode,
@@ -83,6 +95,20 @@ export const WeeklyRoomGridBoard: React.FC<WeeklyRoomGridBoardProps> = ({
 
   const activeRoom = rooms.find((r) => r.id === selectedRoomId) ?? rooms[0];
   const visibleDays: DayOfWeek[] = includeSaturday ? DAY_ORDER : WEEKDAY_ORDER;
+
+  // 학기 시작일 기준 16주차 옵션 목록 생성
+  const weekOptions = useMemo(() => {
+    const opts: Array<{ monday: string; label: string }> = [];
+    for (let w = 0; w < 16; w++) {
+      const mon = addDaysToDateStr(semesterMeta.semesterStartDate, w * 7);
+      const sat = addDaysToDateStr(mon, 5);
+      opts.push({
+        monday: mon,
+        label: `${w + 1}주차 (${mon.slice(5)} ~ ${sat.slice(5)})`,
+      });
+    }
+    return opts;
+  }, [semesterMeta.semesterStartDate]);
 
   const conflictCountByRoom = useMemo(() => {
     const map = new Map<string, number>();
@@ -104,7 +130,8 @@ export const WeeklyRoomGridBoard: React.FC<WeeklyRoomGridBoardProps> = ({
     const q = searchQuery.trim().toLowerCase();
     return bookings.filter((b) => {
       if (priorityFilter === 'conflicts') {
-        if (!conflictsByBookingId.has(b.id)) return false;
+        const list = conflictsByBookingId.get(b.id) ?? [];
+        if (!list.some((c) => c.severity === 'critical')) return false;
       } else if (priorityFilter !== 'all' && b.priority !== priorityFilter) {
         return false;
       }
@@ -147,8 +174,10 @@ export const WeeklyRoomGridBoard: React.FC<WeeklyRoomGridBoardProps> = ({
 
   const renderBookingCard = (booking: BookingItem) => {
     const pMeta = PRIORITY_META[booking.priority];
-    const itemConflicts = conflictsByBookingId.get(booking.id) ?? [];
-    const hasConflict = itemConflicts.length > 0;
+    const itemIssues = conflictsByBookingId.get(booking.id) ?? [];
+    const criticalIssues = itemIssues.filter((c) => c.severity === 'critical');
+    const warningIssues = itemIssues.filter((c) => c.severity === 'warning');
+    const hasCritical = criticalIssues.length > 0;
     const isLocked = booking.priority === 1 || booking.locked;
 
     return (
@@ -173,12 +202,12 @@ export const WeeklyRoomGridBoard: React.FC<WeeklyRoomGridBoardProps> = ({
           }
         }}
         title={
-          hasConflict
-            ? itemConflicts.map((c) => c.summary).join('\n')
-            : `${booking.title} (${formatTimeRange(booking.startMin, booking.endMin)}) — 클릭하여 편집${isLocked ? ' · P1 고정' : ' · 드래그하여 이동'}`
+          itemIssues.length > 0
+            ? itemIssues.map((c) => c.summary).join('\n')
+            : `${booking.title} (${formatTimeRange(booking.startMin, booking.endMin)}) — 클릭하여 편집/빠른 이동`
         }
         className={`group relative rounded-lg border px-2 py-1.5 text-left transition-all select-none cursor-pointer ${
-          hasConflict
+          hasCritical
             ? 'border-rose-500 bg-rose-50/95 text-rose-950 ring-1 ring-rose-300 conflict-card-pulse'
             : `${pMeta.cardClass} hover:shadow-sm`
         } ${draggingId === booking.id ? 'opacity-45 scale-[0.98]' : ''}`}
@@ -206,15 +235,32 @@ export const WeeklyRoomGridBoard: React.FC<WeeklyRoomGridBoardProps> = ({
           <span className="shrink-0 font-semibold">{booking.attendees}명</span>
         </div>
 
-        {hasConflict && (
+        {booking.recurrence === 'single_date' && booking.specificDate && (
+          <div className="mt-1">
+            <span className="inline-block rounded bg-indigo-100 px-1.5 py-0.2 text-[9px] font-bold text-indigo-800">
+              단발 {booking.specificDate.slice(5)}
+            </span>
+          </div>
+        )}
+
+        {(hasCritical || warningIssues.length > 0) && (
           <div className="mt-1 flex flex-wrap gap-1">
-            {itemConflicts.map((c) => (
+            {criticalIssues.map((c) => (
               <span
                 key={c.id}
                 className="inline-flex items-center gap-0.5 rounded bg-rose-600 px-1.5 py-0.5 text-[10px] font-bold text-white"
               >
                 <AlertOctagon className="h-2.5 w-2.5 shrink-0" />
                 {CONFLICT_TYPE_SHORT[c.type]}
+              </span>
+            ))}
+            {warningIssues.map((w) => (
+              <span
+                key={w.id}
+                className="inline-flex items-center gap-0.5 rounded bg-amber-500/90 px-1.5 py-0.5 text-[10px] font-bold text-white"
+              >
+                <AlertTriangle className="h-2.5 w-2.5 shrink-0" />
+                {CONFLICT_TYPE_SHORT[w.type]}
               </span>
             ))}
           </div>
@@ -225,7 +271,7 @@ export const WeeklyRoomGridBoard: React.FC<WeeklyRoomGridBoardProps> = ({
 
   return (
     <div className="space-y-4">
-      {/* 보드 툴바: 뷰 전환 + 검색 + 우선순위 필터 */}
+      {/* 보드 툴바: 뷰 전환 + 주차 네비게이터 + 검색 + 우선순위 필터 */}
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-3.5 shadow-xs">
         <div className="flex flex-wrap items-center gap-2">
           <div
@@ -259,6 +305,29 @@ export const WeeklyRoomGridBoard: React.FC<WeeklyRoomGridBoardProps> = ({
               <LayoutGrid className="h-3.5 w-3.5" />
               전체 공간 요일 매트릭스
             </button>
+          </div>
+
+          {/* 주차 선택기 (대표 주간표 ↔ 특정 학사 주차) */}
+          <div className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1">
+            <Calendar className="h-3.5 w-3.5 text-indigo-600 shrink-0" />
+            <label htmlFor="week-navigator-select" className="sr-only">
+              학사 주차 선택
+            </label>
+            <select
+              id="week-navigator-select"
+              value={activeWeekMonday ?? '__all__'}
+              onChange={(e) =>
+                onChangeActiveWeek(e.target.value === '__all__' ? null : e.target.value)
+              }
+              className="bg-transparent text-xs font-semibold text-slate-800 focus:outline-none"
+            >
+              <option value="__all__">대표 주간표 (전체 통합)</option>
+              {weekOptions.map((opt) => (
+                <option key={opt.monday} value={opt.monday}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
           </div>
 
           {viewMode === 'room-week' ? (
@@ -340,7 +409,6 @@ export const WeeklyRoomGridBoard: React.FC<WeeklyRoomGridBoardProps> = ({
       {/* 뷰 1: 특별실별 주간 타임테이블 */}
       {viewMode === 'room-week' && activeRoom && (
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-[260px_1fr]">
-          {/* 좌측 특별실 리스트 */}
           <aside className="rounded-2xl border border-slate-200 bg-white p-3 shadow-xs space-y-2 h-fit">
             <div className="flex items-center justify-between px-1">
               <h2 className="text-xs font-bold uppercase tracking-wider text-slate-500">
@@ -387,7 +455,10 @@ export const WeeklyRoomGridBoard: React.FC<WeeklyRoomGridBoardProps> = ({
                         {room.maxCapacity}명
                       </span>
                       <span>·</span>
-                      <span className="truncate">{room.equipment.slice(0, 2).join(', ')}{room.equipment.length > 2 ? ` +${room.equipment.length - 2}` : ''}</span>
+                      <span className="truncate">
+                        {room.equipment.slice(0, 2).join(', ')}
+                        {room.equipment.length > 2 ? ` +${room.equipment.length - 2}` : ''}
+                      </span>
                     </div>
                   </button>
                 );
@@ -395,12 +466,10 @@ export const WeeklyRoomGridBoard: React.FC<WeeklyRoomGridBoardProps> = ({
             </div>
           </aside>
 
-          {/* 우측 선택 공간 주간 드래그 보드 */}
           <div className="rounded-2xl border border-slate-200 bg-white shadow-xs overflow-hidden">
-            {/* 선택 공간 헤더 정보 */}
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-slate-50/90 px-4 py-3">
               <div>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <Building2 className="h-4 w-4 text-indigo-600" />
                   <h2 id="weekly-room-table-title" className="text-base font-extrabold text-slate-900">
                     {activeRoom.name}
@@ -409,6 +478,11 @@ export const WeeklyRoomGridBoard: React.FC<WeeklyRoomGridBoardProps> = ({
                   {activeRoom.allowExternalOpen && (
                     <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-800">
                       외부개방 허용
+                    </span>
+                  )}
+                  {activeRoom.isQuietRoom && (
+                    <span className="rounded-full bg-indigo-100 px-2 py-0.5 text-[10px] font-bold text-indigo-800">
+                      정숙 보호
                     </span>
                   )}
                 </div>
@@ -427,7 +501,7 @@ export const WeeklyRoomGridBoard: React.FC<WeeklyRoomGridBoardProps> = ({
                 </div>
               </div>
               <span className="text-[11px] text-slate-500">
-                P2~P4 카드를 드래그해 다른 요일·교시로 이동 가능 · 빈 셀 클릭으로 일정 추가
+                드래그 또는 카드 클릭(빈 슬롯 추천)으로 이동 가능 · 빈 셀 클릭 시 일정 추가
               </span>
             </div>
 
@@ -443,14 +517,19 @@ export const WeeklyRoomGridBoard: React.FC<WeeklyRoomGridBoardProps> = ({
                     <th className="w-28 border-b border-r border-slate-200 bg-slate-100 px-2 py-2.5 text-center font-bold text-slate-700">
                       교시 / 시간
                     </th>
-                    {visibleDays.map((day) => (
-                      <th
-                        key={day}
-                        className="border-b border-r border-slate-200 bg-slate-100 px-2 py-2.5 text-center font-bold text-slate-800 last:border-r-0"
-                      >
-                        {DAY_LABELS[day]}요일
-                      </th>
-                    ))}
+                    {visibleDays.map((day, idx) => {
+                      const dateSuffix = activeWeekMonday
+                        ? ` (${addDaysToDateStr(activeWeekMonday, idx).slice(5)})`
+                        : '';
+                      return (
+                        <th
+                          key={day}
+                          className="border-b border-r border-slate-200 bg-slate-100 px-2 py-2.5 text-center font-bold text-slate-800 last:border-r-0"
+                        >
+                          {DAY_LABELS[day]}요일{dateSuffix}
+                        </th>
+                      );
+                    })}
                   </tr>
                 </thead>
                 <tbody>
@@ -546,7 +625,7 @@ export const WeeklyRoomGridBoard: React.FC<WeeklyRoomGridBoardProps> = ({
         </div>
       )}
 
-      {/* 뷰 2: 전체 특별실 요일별 매트릭스 (공간 간 가로 드래그 이동 최적화) */}
+      {/* 뷰 2: 전체 특별실 요일별 매트릭스 */}
       {viewMode === 'day-matrix' && (
         <div className="rounded-2xl border border-slate-200 bg-white shadow-xs overflow-hidden">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-4 py-3">

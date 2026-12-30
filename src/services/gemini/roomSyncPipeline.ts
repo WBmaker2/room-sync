@@ -8,6 +8,7 @@ import {
   ResolutionPipelineResult,
   RoomConflict,
   RoomSpec,
+  SolverConstraints,
   TIME_SLOT_PRESETS,
 } from '../../types/roomSync';
 import {
@@ -24,6 +25,7 @@ import {
 } from '../scheduler/roomConflictDetector';
 import {
   generateDepartmentNotice,
+  parseRefinementInstructionToConstraints,
   solveAllOptionsLocally,
   solveConflictsLocally,
 } from '../scheduler/localRoomSolver';
@@ -37,9 +39,6 @@ function extractJsonText(raw: string | null | undefined): string {
   return trimmed;
 }
 
-/**
- * 오프라인/로컬 폴백: 자연어 메신저 대관 신청 텍스트 휴리스틱 파서
- */
 export function parseNaturalBookingsLocally(
   rawText: string,
   rooms: RoomSpec[],
@@ -70,8 +69,7 @@ export function parseNaturalBookingsLocally(
       }
     }
 
-    // 교시 또는 HH:MM~HH:MM 추출
-    let startMin = 880; // 기본 6교시
+    let startMin = 880;
     let endMin = 930;
     const timeRangeMatch = line.match(/(\d{1,2}):(\d{2})\s*[~\-]\s*(\d{1,2}):(\d{2})/);
     const periodMatch = line.match(/([1-7])\s*교시/);
@@ -96,22 +94,18 @@ export function parseNaturalBookingsLocally(
       endMin = 1230;
     }
 
-    // 공간 매칭
     const matchedRoom =
       rooms.find((r) => line.includes(r.name) || line.includes(r.name.replace(/\(.*\)/, ''))) ??
       rooms[0];
 
-    // 인원수 추출
     const countMatch = line.match(/(\d{1,3})\s*명/);
     const attendees = countMatch ? Number(countMatch[1]) : 30;
 
-    // 우선순위 추정
     let priority: PriorityLevel = 3;
     if (/정규|수업|평가/.test(line)) priority = 1;
     else if (/특강|행사|총회|연수|시험|설명회|대피/.test(line)) priority = 2;
     else if (/외부|지역|주민|동호회|개방/.test(line)) priority = 4;
 
-    // 장비 추출
     const equipKeywords: Array<[RegExp, string]> = [
       [/빔|프로젝터/, '빔프로젝터'],
       [/전자칠판/, '전자칠판'],
@@ -127,7 +121,6 @@ export function parseNaturalBookingsLocally(
       .filter(([rx]) => rx.test(line))
       .map(([, label]) => label);
 
-    // 제목 정제
     const title =
       line
         .replace(/(월|화|수|목|금|토)요일/g, '')
@@ -164,9 +157,6 @@ export function parseNaturalBookingsLocally(
   return { bookings, warnings };
 }
 
-/**
- * Stage 1: 자연어 대관 신청 일괄 파싱 (Gemini 3.5 Flash-Lite, thinking_level: minimal)
- */
 export async function parseNaturalBookingsWithGemini(
   rawText: string,
   rooms: RoomSpec[],
@@ -217,7 +207,6 @@ ${rawText}`,
     const jsonText = extractJsonText(interaction.output_text);
     const parsed = stage1ParseResponseSchema.parse(JSON.parse(jsonText));
 
-    // roomId가 유효하지 않으면 첫 번째 공간으로 보정
     const validRoomIds = new Set(rooms.map((r) => r.id));
     const sanitized = parsed.bookings.map((b) => ({
       ...b,
@@ -242,20 +231,17 @@ ${rawText}`,
   }
 }
 
-/**
- * Gemini가 반환한 이동안을 원본 예약 배열에 적용하고 로컬 결정론적 검증기를 통과시킴
- */
 function materializeAiOption(
   strategy: 'room_first' | 'time_first',
   aiPlan: AiResolutionPlan,
   rooms: RoomSpec[],
   originalBookings: BookingItem[],
+  constraints?: SolverConstraints,
 ): ResolutionOption {
   const roomMap = new Map(rooms.map((r) => [r.id, r]));
   const originalMap = new Map(originalBookings.map((b) => [b.id, b]));
   const moveMap = new Map(aiPlan.moves.map((m) => [m.bookingId, m]));
 
-  // P1 정규수업은 AI가 이동하려 해도 절대 무시하고 원본 유지
   const candidateBookings: BookingItem[] = originalBookings.map((orig) => {
     if (orig.priority === 1 || orig.locked) {
       return { ...orig, locked: true };
@@ -273,11 +259,10 @@ function materializeAiOption(
 
   const integrity = verifyResolutionIntegrity(rooms, originalBookings, candidateBookings);
 
-  // 만약 AI 결과에 잔여 충돌이 있거나 P1 불변성이 깨졌으면 로컬 솔버로 안전 보정
   let finalBookings = candidateBookings;
   let repairedByLocal = false;
   if (!integrity.valid) {
-    const repaired = solveConflictsLocally(rooms, candidateBookings, strategy);
+    const repaired = solveConflictsLocally(rooms, candidateBookings, strategy, constraints);
     finalBookings = repaired.resolvedBookings;
     repairedByLocal = true;
   }
@@ -376,22 +361,20 @@ function materializeAiOption(
 }
 
 /**
- * Stage 2: 4계층 우선순위 무충돌 재배정 최적화 파이프라인
- * - API 키가 있으면 gemini-3.5-flash-lite + code_execution + Structured Outputs + thinking_level: medium 호출
- * - 결과를 로컬 결정론적 감지기(verifyResolutionIntegrity)로 100% 재검증
- * - API 키 미설정/오프라인/네트워크 오류 시 오프라인 대체공간 폴백 솔버(localRoomSolver)로 즉시 응답
+ * Stage 2: 4계층 우선순위 무충돌 재배정 최적화 파이프라인 (Multi-turn 후속 조정 세션 ID 보관)
  */
 export async function runConflictResolutionPipeline(
   rooms: RoomSpec[],
   bookings: BookingItem[],
   apiKey?: string,
   forceOffline = false,
+  constraints?: SolverConstraints,
 ): Promise<ResolutionPipelineResult> {
   const detectedConflicts: RoomConflict[] = detectRoomConflicts(rooms, bookings);
   const now = new Date().toISOString();
 
   if (forceOffline || !apiKey?.trim()) {
-    const local = solveAllOptionsLocally(rooms, bookings);
+    const local = solveAllOptionsLocally(rooms, bookings, constraints);
     return {
       source: 'local_solver',
       optionRoomFirst: local.optionRoomFirst,
@@ -405,8 +388,6 @@ export async function runConflictResolutionPipeline(
 
   try {
     const ai = createGeminiClient(apiKey);
-
-    // 토큰 절약을 위해 핵심 필드만 구조화해 전달
     const compactRooms = rooms.map((r) => ({
       id: r.id,
       name: r.name,
@@ -446,7 +427,7 @@ export async function runConflictResolutionPipeline(
 각 변경 건에 대해 담당 부서 메신저 전달용 정중한 변경 협의 문구(noticeText)도 한국어로 함께 작성해줘.
 
 입력 데이터:
-${JSON.stringify({ rooms: compactRooms, bookings: compactBookings, detectedConflicts })}`,
+${JSON.stringify({ rooms: compactRooms, bookings: compactBookings, detectedConflicts, constraints })}`,
       tools: [{ type: 'code_execution' }],
       response_format: {
         type: 'text',
@@ -456,10 +437,9 @@ ${JSON.stringify({ rooms: compactRooms, bookings: compactBookings, detectedConfl
       generation_config: {
         thinking_level: 'medium',
       },
-      store: false,
+      store: true,
     });
 
-    // Python 실행 코드 및 결과 로그 추출
     const codeSnippets: string[] = [];
     const execOutputs: string[] = [];
     for (const step of stage2Response.steps ?? []) {
@@ -480,12 +460,14 @@ ${JSON.stringify({ rooms: compactRooms, bookings: compactBookings, detectedConfl
       parsed.optionRoomFirst,
       rooms,
       bookings,
+      constraints,
     );
     const optionTimeFirst = materializeAiOption(
       'time_first',
       parsed.optionTimeFirst,
       rooms,
       bookings,
+      constraints,
     );
 
     const anyRepaired =
@@ -495,6 +477,7 @@ ${JSON.stringify({ rooms: compactRooms, bookings: compactBookings, detectedConfl
     return {
       source: anyRepaired ? 'gemini_repaired' : 'gemini_code_execution',
       model: GEMINI_MODEL,
+      interactionId: stage2Response.id,
       optionRoomFirst,
       optionTimeFirst,
       pythonCode: codeSnippets.join('\n\n# ---\n\n') || undefined,
@@ -505,7 +488,7 @@ ${JSON.stringify({ rooms: compactRooms, bookings: compactBookings, detectedConfl
         : 'Gemini 3.5 Flash-Lite Python Code Execution 결과를 로컬 결정론적 검증기로 100% 통과 검증했습니다.',
     };
   } catch (err) {
-    const local = solveAllOptionsLocally(rooms, bookings);
+    const local = solveAllOptionsLocally(rooms, bookings, constraints);
     return {
       source: 'local_solver',
       optionRoomFirst: local.optionRoomFirst,
@@ -514,4 +497,111 @@ ${JSON.stringify({ rooms: compactRooms, bookings: compactBookings, detectedConfl
       note: `Gemini API 호출 오류(${err instanceof Error ? err.message : '네트워크 오류'})로 오프라인 결정론적 폴백 솔버로 자동 전환해 충돌 0건 대안을 생성했습니다.`,
     };
   }
+}
+
+/**
+ * v1.1 대화형 AI 미세조정 (Multi-turn previous_interaction_id + 오프라인 제약 파서 폴백)
+ */
+export async function refineResolutionPipeline(params: {
+  instruction: string;
+  previousResult: ResolutionPipelineResult;
+  rooms: RoomSpec[];
+  bookings: BookingItem[];
+  apiKey?: string;
+}): Promise<ResolutionPipelineResult> {
+  const { instruction, previousResult, rooms, bookings, apiKey } = params;
+  const { constraints, matchedSummary } = parseRefinementInstructionToConstraints(
+    instruction,
+    rooms,
+    bookings,
+  );
+  const nextHistory = [...(previousResult.refinementHistory ?? []), instruction];
+  const now = new Date().toISOString();
+
+  // API 키 + 이전 interactionId가 있으면 Gemini Multi-turn 실행
+  if (apiKey?.trim() && previousResult.interactionId) {
+    try {
+      const ai = createGeminiClient(apiKey);
+      const response = await ai.interactions.create({
+        model: GEMINI_MODEL,
+        previous_interaction_id: previousResult.interactionId,
+        input: `이전 재배정 결과에 다음 현장 담당자의 추가 조건을 반영해 Python code_execution으로 다시 검증·계산하고 동일한 JSON 스키마로 반환해줘.
+P1 정규수업 고정 및 충돌 0건 규칙은 절대 유지해야 해.
+
+추가 조건:
+${instruction}`,
+        tools: [{ type: 'code_execution' }],
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: roomResolutionOptionsJsonSchema as unknown as Record<string, unknown>,
+        },
+        generation_config: {
+          thinking_level: 'medium',
+        },
+        store: true,
+      });
+
+      const codeSnippets: string[] = [];
+      const execOutputs: string[] = [];
+      for (const step of response.steps ?? []) {
+        if (step.type === 'code_execution_call' && step.arguments?.code) {
+          codeSnippets.push(step.arguments.code);
+        } else if (step.type === 'code_execution_result' && step.result) {
+          execOutputs.push(
+            typeof step.result === 'string' ? step.result : JSON.stringify(step.result),
+          );
+        }
+      }
+
+      const parsed = stage2ResolutionResponseSchema.parse(
+        JSON.parse(extractJsonText(response.output_text)),
+      );
+      const optionRoomFirst = materializeAiOption(
+        'room_first',
+        parsed.optionRoomFirst,
+        rooms,
+        bookings,
+        constraints,
+      );
+      const optionTimeFirst = materializeAiOption(
+        'time_first',
+        parsed.optionTimeFirst,
+        rooms,
+        bookings,
+        constraints,
+      );
+
+      return {
+        source: 'gemini_code_execution',
+        model: GEMINI_MODEL,
+        interactionId: response.id,
+        optionRoomFirst,
+        optionTimeFirst,
+        pythonCode: codeSnippets.join('\n\n# ---\n\n') || previousResult.pythonCode,
+        pythonOutput: execOutputs.join('\n') || previousResult.pythonOutput,
+        generatedAt: now,
+        refinementHistory: nextHistory,
+        note: `Gemini Multi-turn 미세조정 반영 완료 ("${instruction}")`,
+      };
+    } catch {
+      // fallback to local constraint solver below
+    }
+  }
+
+  // 오프라인 폴백: 추출된 제약 조건으로 로컬 솔버 재계산
+  const local = solveAllOptionsLocally(rooms, bookings, constraints);
+  const summaryNote =
+    matchedSummary.length > 0
+      ? `추가 조건 반영 (${matchedSummary.join(' · ')})`
+      : `추가 요청("${instruction}")을 오프라인 솔버로 재탐색했습니다. (구체적인 일정명·공간명·요일을 포함하면 더 정확히 반영됩니다.)`;
+
+  return {
+    source: 'local_solver',
+    optionRoomFirst: local.optionRoomFirst,
+    optionTimeFirst: local.optionTimeFirst,
+    generatedAt: now,
+    refinementHistory: nextHistory,
+    note: summaryNote,
+  };
 }

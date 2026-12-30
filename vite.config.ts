@@ -11,7 +11,7 @@ export default defineConfig({
         manualChunks: {
           react: ['react', 'react-dom'],
           genai: ['@google/genai'],
-          exportUtils: ['jszip', 'papaparse', 'idb', 'zod'],
+          exportUtils: ['jszip', 'papaparse', 'idb', 'zod', 'qrcode'],
         },
       },
     },

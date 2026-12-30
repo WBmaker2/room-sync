@@ -1,25 +1,34 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, Lock, Trash2 } from 'lucide-react';
+import { AlertTriangle, Lock, Sparkles, Trash2 } from 'lucide-react';
 import {
   BookingItem,
+  BookingRecurrence,
   DAY_FULL_LABELS,
+  DAY_LABELS,
   DAY_ORDER,
   DayOfWeek,
   EQUIPMENT_PRESETS,
+  NoiseLevel,
   PRIORITY_META,
   PriorityLevel,
   RoomSpec,
   TIME_SLOT_PRESETS,
+  formatTimeRange,
+  getDayOfWeekFromDateStr,
   minutesToTime,
   timeToMinutes,
 } from '../types/roomSync';
-import { checkRoomCompatibility } from '../services/scheduler/roomConflictDetector';
+import {
+  checkRoomCompatibility,
+  findRecommendedFreeSlots,
+} from '../services/scheduler/roomConflictDetector';
 import { ModalDialog } from './ModalDialog';
 
 interface BookingEditorModalProps {
   open: boolean;
   onClose: () => void;
   rooms: RoomSpec[];
+  allBookings: BookingItem[];
   initialBooking?: BookingItem | null;
   presetSlot?: { roomId: string; day: DayOfWeek; startMin: number; endMin: number } | null;
   onSave: (booking: BookingItem) => void;
@@ -30,6 +39,7 @@ export const BookingEditorModal: React.FC<BookingEditorModalProps> = ({
   open,
   onClose,
   rooms,
+  allBookings,
   initialBooking,
   presetSlot,
   onSave,
@@ -47,6 +57,9 @@ export const BookingEditorModal: React.FC<BookingEditorModalProps> = ({
   const [requester, setRequester] = useState('');
   const [attendees, setAttendees] = useState(28);
   const [requiredEquipment, setRequiredEquipment] = useState<string[]>([]);
+  const [recurrence, setRecurrence] = useState<BookingRecurrence>('weekly');
+  const [specificDate, setSpecificDate] = useState('2026-09-10');
+  const [noiseLevel, setNoiseLevel] = useState<NoiseLevel>('normal');
   const [notes, setNotes] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
 
@@ -64,6 +77,9 @@ export const BookingEditorModal: React.FC<BookingEditorModalProps> = ({
       setRequester(initialBooking.requester);
       setAttendees(initialBooking.attendees);
       setRequiredEquipment([...initialBooking.requiredEquipment]);
+      setRecurrence(initialBooking.recurrence ?? 'weekly');
+      setSpecificDate(initialBooking.specificDate ?? '2026-09-10');
+      setNoiseLevel(initialBooking.noiseLevel ?? 'normal');
       setNotes(initialBooking.notes ?? '');
     } else {
       setTitle('');
@@ -76,6 +92,9 @@ export const BookingEditorModal: React.FC<BookingEditorModalProps> = ({
       setRequester('');
       setAttendees(28);
       setRequiredEquipment([]);
+      setRecurrence('weekly');
+      setSpecificDate('2026-09-10');
+      setNoiseLevel('normal');
       setNotes('');
     }
   }, [open, initialBooking, presetSlot, rooms]);
@@ -89,6 +108,28 @@ export const BookingEditorModal: React.FC<BookingEditorModalProps> = ({
     if (!selectedRoom) return null;
     return checkRoomCompatibility({ attendees, requiredEquipment, priority }, selectedRoom);
   }, [selectedRoom, attendees, requiredEquipment, priority]);
+
+  // 키보드·태블릿 접근성용 무충돌 빈 슬롯 Top 4 빠른 이동 추천
+  const quickSlots = useMemo(() => {
+    if (!open || priority === 1) return [];
+    const s = timeToMinutes(startStr);
+    const e = Math.max(s + 30, timeToMinutes(endStr));
+    return findRecommendedFreeSlots(
+      {
+        id: initialBooking?.id ?? '__new__',
+        roomId,
+        day,
+        startMin: s,
+        endMin: e,
+        attendees,
+        requiredEquipment,
+        priority,
+      },
+      rooms,
+      allBookings,
+      4,
+    );
+  }, [open, priority, initialBooking?.id, roomId, day, startStr, endStr, attendees, requiredEquipment, rooms, allBookings]);
 
   const toggleEquip = (tag: string) => {
     setRequiredEquipment((prev) =>
@@ -122,6 +163,10 @@ export const BookingEditorModal: React.FC<BookingEditorModalProps> = ({
       locked: priority === 1,
       attendees: Math.max(1, attendees),
       requiredEquipment,
+      recurrence,
+      specificDate: recurrence === 'single_date' ? specificDate : undefined,
+      exceptionDates: initialBooking?.exceptionDates,
+      noiseLevel,
       notes: notes.trim() || undefined,
     });
     onClose();
@@ -132,7 +177,7 @@ export const BookingEditorModal: React.FC<BookingEditorModalProps> = ({
       open={open}
       onClose={onClose}
       title={isEditing ? '대관 일정 편집' : '새 대관 일정 등록'}
-      subtitle="우선순위(P1~P4)와 참여 인원·필수 장비를 입력하면 실시간 충돌 여부를 자동 판별합니다."
+      subtitle="우선순위(P1~P4), 반복 유형, 소음 등급 및 빈 슬롯 빠른 이동을 지원합니다."
       size="md"
     >
       <form onSubmit={handleSubmit} className="space-y-4">
@@ -199,6 +244,34 @@ export const BookingEditorModal: React.FC<BookingEditorModalProps> = ({
           </div>
         </fieldset>
 
+        {/* 키보드·태블릿용 무충돌 빈 슬롯 빠른 이동 추천 */}
+        {isEditing && quickSlots.length > 0 && (
+          <div className="rounded-xl border border-teal-200 bg-teal-50/60 p-3 space-y-2">
+            <div className="flex items-center gap-1.5 text-xs font-bold text-teal-900">
+              <Sparkles className="h-3.5 w-3.5 text-teal-600" />
+              빈 슬롯 빠른 이동 추천 (클릭 시 조건 충족 무충돌 위치로 즉시 변경)
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {quickSlots.map((slot, i) => (
+                <button
+                  key={i}
+                  type="button"
+                  onClick={() => {
+                    setRoomId(slot.roomId);
+                    setDay(slot.day);
+                    setStartStr(minutesToTime(slot.startMin));
+                    setEndStr(minutesToTime(slot.endMin));
+                  }}
+                  className="rounded-lg border border-teal-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-teal-900 hover:bg-teal-100"
+                >
+                  {slot.roomName} · {DAY_LABELS[slot.day]} {formatTimeRange(slot.startMin, slot.endMin)}
+                  <span className="ml-1 text-[10px] font-normal text-teal-600">({slot.tag})</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div>
             <label htmlFor="bk-room" className="block text-xs font-semibold text-slate-700 mb-1">
@@ -233,6 +306,59 @@ export const BookingEditorModal: React.FC<BookingEditorModalProps> = ({
                   {DAY_FULL_LABELS[d]}
                 </option>
               ))}
+            </select>
+          </div>
+        </div>
+
+        {/* 반복 유형 & 소음 등급 */}
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+          <div>
+            <label htmlFor="bk-rec" className="block text-xs font-semibold text-slate-700 mb-1">
+              반복 유형
+            </label>
+            <select
+              id="bk-rec"
+              value={recurrence}
+              onChange={(e) => setRecurrence(e.target.value as BookingRecurrence)}
+              className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs"
+            >
+              <option value="weekly">매주 정기 반복</option>
+              <option value="single_date">특정일 단발 행사</option>
+            </select>
+          </div>
+
+          {recurrence === 'single_date' && (
+            <div>
+              <label htmlFor="bk-date" className="block text-xs font-semibold text-slate-700 mb-1">
+                행사 날짜
+              </label>
+              <input
+                id="bk-date"
+                type="date"
+                value={specificDate}
+                onChange={(e) => {
+                  setSpecificDate(e.target.value);
+                  const inferred = getDayOfWeekFromDateStr(e.target.value);
+                  if (inferred) setDay(inferred);
+                }}
+                className="w-full rounded-lg border border-slate-300 px-2.5 py-2 text-xs"
+              />
+            </div>
+          )}
+
+          <div>
+            <label htmlFor="bk-noise" className="block text-xs font-semibold text-slate-700 mb-1">
+              활동 소음 등급
+            </label>
+            <select
+              id="bk-noise"
+              value={noiseLevel}
+              onChange={(e) => setNoiseLevel(e.target.value as NoiseLevel)}
+              className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs"
+            >
+              <option value="quiet">정숙 필요 (시험·독서)</option>
+              <option value="normal">일반 수업·회의</option>
+              <option value="loud">소음 발생 (음악·합창·체육)</option>
             </select>
           </div>
         </div>
@@ -349,7 +475,6 @@ export const BookingEditorModal: React.FC<BookingEditorModalProps> = ({
           </div>
         </fieldset>
 
-        {/* 실시간 공간 적합성 경고 */}
         {liveCompat && !liveCompat.compatible && (
           <div className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950 space-y-1">
             <div className="flex items-center gap-1.5 font-bold text-amber-900">

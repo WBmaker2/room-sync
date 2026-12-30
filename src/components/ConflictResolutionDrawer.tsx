@@ -7,7 +7,9 @@ import {
   Copy,
   Cpu,
   Lock,
+  MessageSquareText,
   RefreshCw,
+  Send,
   ShieldCheck,
   Sparkles,
 } from 'lucide-react';
@@ -27,8 +29,15 @@ interface ConflictResolutionDrawerProps {
   isSolving: boolean;
   hasApiKey: boolean;
   onRerun: (forceOffline: boolean) => void;
+  onRefine: (instruction: string) => void;
   onApplyOption: (option: ResolutionOption) => void;
 }
+
+const REFINEMENT_EXAMPLES = [
+  '배드민턴 동아리는 목요일 말고 금요일로 옮겨줘',
+  '방송반은 다목적실로 배정해줘',
+  '합창동아리는 수요일로 이동해줘',
+];
 
 export const ConflictResolutionDrawer: React.FC<ConflictResolutionDrawerProps> = ({
   open,
@@ -37,6 +46,7 @@ export const ConflictResolutionDrawer: React.FC<ConflictResolutionDrawerProps> =
   isSolving,
   hasApiKey,
   onRerun,
+  onRefine,
   onApplyOption,
 }) => {
   const [selectedTab, setSelectedTab] = useState<'optionRoomFirst' | 'optionTimeFirst'>(
@@ -44,6 +54,7 @@ export const ConflictResolutionDrawer: React.FC<ConflictResolutionDrawerProps> =
   );
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [showPython, setShowPython] = useState(false);
+  const [refineText, setRefineText] = useState('');
 
   const activeOption: ResolutionOption | null = result
     ? selectedTab === 'optionRoomFirst'
@@ -57,7 +68,7 @@ export const ConflictResolutionDrawer: React.FC<ConflictResolutionDrawerProps> =
       setCopiedId(key);
       window.setTimeout(() => setCopiedId((prev) => (prev === key ? null : prev)), 2000);
     } catch {
-      // ignore clipboard errors in restricted contexts
+      // ignore clipboard errors
     }
   };
 
@@ -69,13 +80,20 @@ export const ConflictResolutionDrawer: React.FC<ConflictResolutionDrawerProps> =
     void copyText('__all__', bundle);
   };
 
+  const handleSubmitRefine = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!refineText.trim() || isSolving) return;
+    onRefine(refineText.trim());
+    setRefineText('');
+  };
+
   return (
     <ModalDialog
       open={open}
       onClose={onClose}
       variant="drawer"
       title="충돌 0건 무충돌 재배정 대안 비교"
-      subtitle="P1 정규수업 절대 고정 · 정원/장비 조건 100% 로컬 재검증 완료"
+      subtitle="P1 정규수업 절대 고정 · 대화형 추가 조건 미세조정 및 로컬 100% 재검증"
       footer={
         activeOption ? (
           <div className="flex w-full items-center justify-between gap-3">
@@ -154,7 +172,7 @@ export const ConflictResolutionDrawer: React.FC<ConflictResolutionDrawerProps> =
                   className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
                 >
                   <Code2 className="h-3.5 w-3.5" />
-                  Python 실행 로그
+                  Python 로그
                 </button>
               )}
               <button
@@ -183,6 +201,68 @@ export const ConflictResolutionDrawer: React.FC<ConflictResolutionDrawerProps> =
               )}
             </div>
           )}
+
+          {/* v1.1 대화형 추가 조건 미세조정 입력바 (Multi-turn / 오프라인 제약 파서) */}
+          <form
+            onSubmit={handleSubmitRefine}
+            className="rounded-2xl border border-indigo-200 bg-indigo-50/50 p-3.5 space-y-2"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <label
+                htmlFor="refine-instruction-input"
+                className="flex items-center gap-1.5 text-xs font-bold text-indigo-950"
+              >
+                <MessageSquareText className="h-3.5 w-3.5 text-indigo-600" />
+                대화형 추가 조건 미세조정 (Multi-turn)
+              </label>
+              <span className="text-[11px] text-indigo-700">
+                {hasApiKey && result.interactionId ? 'Gemini 세션 이어서 조정' : '오프라인 제약 파서 즉시 반영'}
+              </span>
+            </div>
+
+            <div className="flex gap-2">
+              <input
+                id="refine-instruction-input"
+                type="text"
+                value={refineText}
+                onChange={(e) => setRefineText(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && e.nativeEvent.isComposing) {
+                    e.preventDefault();
+                  }
+                }}
+                placeholder="예: 배드민턴 동아리는 목요일 말고 금요일로 옮겨줘"
+                className="flex-1 rounded-xl border border-indigo-200 bg-white px-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:border-indigo-500"
+              />
+              <button
+                type="submit"
+                disabled={!refineText.trim() || isSolving}
+                className="inline-flex items-center gap-1 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-45 shrink-0"
+              >
+                <Send className="h-3.5 w-3.5" />
+                조건 반영
+              </button>
+            </div>
+
+            <div className="flex flex-wrap gap-1.5">
+              {REFINEMENT_EXAMPLES.map((ex) => (
+                <button
+                  key={ex}
+                  type="button"
+                  onClick={() => setRefineText(ex)}
+                  className="rounded-full border border-indigo-200 bg-white px-2.5 py-0.5 text-[11px] text-indigo-800 hover:bg-indigo-100"
+                >
+                  + {ex}
+                </button>
+              ))}
+            </div>
+
+            {result.refinementHistory && result.refinementHistory.length > 0 && (
+              <div className="pt-1 text-[11px] text-indigo-900">
+                반영된 추가 조건: {result.refinementHistory.map((h, i) => `${i + 1}) ${h}`).join(' · ')}
+              </div>
+            )}
+          </form>
 
           {/* 대안 A vs 대안 B 비교 카드 */}
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -245,11 +325,9 @@ export const ConflictResolutionDrawer: React.FC<ConflictResolutionDrawerProps> =
 
           {/* 선택된 대안의 변경 목록 및 부서 안내 문구 */}
           <div className="space-y-3">
-            <div className="flex items-center justify-between">
-              <h2 className="text-xs font-bold uppercase tracking-wider text-slate-500">
-                조정 내역 및 부서 메신저 협의 문구 ({activeOption.moves.length}건)
-              </h2>
-            </div>
+            <h2 className="text-xs font-bold uppercase tracking-wider text-slate-500">
+              조정 내역 및 부서 메신저 협의 문구 ({activeOption.moves.length}건)
+            </h2>
 
             {activeOption.moves.length === 0 ? (
               <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-900">

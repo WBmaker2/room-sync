@@ -1,7 +1,9 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BookingItem,
+  BookingRequest,
   DayOfWeek,
+  FirebaseSyncConfig,
   ResolutionOption,
   ResolutionPipelineResult,
   RoomSpec,
@@ -11,18 +13,30 @@ import {
   DEFAULT_SEMESTER_META,
   SAMPLE_ROOMS,
   createSampleBookings,
+  createSampleRequests,
 } from '../data/sampleSchoolData';
 import {
+  detectAllRoomIssues,
   detectRoomConflicts,
+  filterBookingsForWeek,
   indexConflictsByBooking,
 } from '../services/scheduler/roomConflictDetector';
-import { runConflictResolutionPipeline } from '../services/gemini/roomSyncPipeline';
+import {
+  refineResolutionPipeline,
+  runConflictResolutionPipeline,
+} from '../services/gemini/roomSyncPipeline';
 import { getStoredApiKey, setStoredApiKey } from '../services/gemini/geminiClient';
 import {
   clearWorkspaceDb,
   loadWorkspaceFromDb,
   saveWorkspaceToDb,
 } from '../services/storage/roomDb';
+import {
+  connectFirebaseRealtimeSync,
+  createTabSyncChannel,
+  loadFirebaseSyncConfig,
+  saveFirebaseSyncConfig,
+} from '../services/collab/collabSyncService';
 
 export interface ToastNotice {
   id: number;
@@ -31,13 +45,36 @@ export interface ToastNotice {
 }
 
 export function useRoomSchedule() {
+  const senderIdRef = useRef(`tab-${Math.random().toString(36).slice(2, 10)}`);
+  const applyingRemoteRef = useRef(false);
+  const firebaseHandleRef = useRef<{
+    pushWorkspace: (payload: {
+      rooms: RoomSpec[];
+      bookings: BookingItem[];
+      requests: BookingRequest[];
+      semesterMeta: SemesterMeta;
+    }) => Promise<void>;
+    disconnect: () => void;
+  } | null>(null);
+  const tabChannelRef = useRef<ReturnType<typeof createTabSyncChannel> | null>(null);
+
   const [rooms, setRooms] = useState<RoomSpec[]>(SAMPLE_ROOMS);
   const [bookings, setBookings] = useState<BookingItem[]>(() => createSampleBookings());
+  const [requests, setRequests] = useState<BookingRequest[]>(() => createSampleRequests());
   const [semesterMeta, setSemesterMeta] = useState<SemesterMeta>(DEFAULT_SEMESTER_META);
+  const [activeWeekMonday, setActiveWeekMonday] = useState<string | null>(null);
   const [hydrated, setHydrated] = useState(false);
 
   const [historyStack, setHistoryStack] = useState<BookingItem[][]>([]);
   const [apiKey, setApiKeyState] = useState<string>(() => getStoredApiKey());
+
+  const [firebaseConfig, setFirebaseConfigState] = useState<FirebaseSyncConfig>(() =>
+    loadFirebaseSyncConfig(),
+  );
+  const [syncStatus, setSyncStatus] = useState<{ mode: 'local' | 'firebase'; message: string }>({
+    mode: 'local',
+    message: '로컬 IndexedDB · 다중 탭 실시간 동기화',
+  });
 
   const [isSolving, setIsSolving] = useState(false);
   const [resolutionResult, setResolutionResult] = useState<ResolutionPipelineResult | null>(null);
@@ -62,6 +99,7 @@ export function useRoomSchedule() {
         if (saved && saved.rooms.length > 0) {
           setRooms(saved.rooms);
           setBookings(saved.bookings);
+          if (saved.requests) setRequests(saved.requests);
           if (saved.semesterMeta) setSemesterMeta(saved.semesterMeta);
         }
       })
@@ -73,14 +111,107 @@ export function useRoomSchedule() {
     };
   }, []);
 
-  // 변경 시 자동 IndexedDB 저장
+  // 다중 탭 BroadcastChannel 실시간 동기화
+  useEffect(() => {
+    const channel = createTabSyncChannel(senderIdRef.current, (payload) => {
+      applyingRemoteRef.current = true;
+      setRooms(payload.rooms);
+      setBookings(payload.bookings);
+      if (Array.isArray(payload.requests)) setRequests(payload.requests);
+      if (payload.semesterMeta) setSemesterMeta(payload.semesterMeta);
+      window.setTimeout(() => {
+        applyingRemoteRef.current = false;
+      }, 150);
+    });
+    tabChannelRef.current = channel;
+    return () => {
+      channel.close();
+      tabChannelRef.current = null;
+    };
+  }, []);
+
+  // 선택적 Firebase Firestore 실시간 동기화
+  useEffect(() => {
+    let cancelled = false;
+    firebaseHandleRef.current?.disconnect();
+    firebaseHandleRef.current = null;
+
+    if (!firebaseConfig.enabled || !firebaseConfig.apiKey || !firebaseConfig.projectId) {
+      setSyncStatus({
+        mode: 'local',
+        message: '로컬 IndexedDB · 다중 탭 실시간 동기화',
+      });
+      return;
+    }
+
+    void connectFirebaseRealtimeSync({
+      config: firebaseConfig,
+      senderId: senderIdRef.current,
+      onRemoteUpdate: (payload) => {
+        if (cancelled) return;
+        applyingRemoteRef.current = true;
+        setRooms(payload.rooms);
+        setBookings(payload.bookings);
+        if (Array.isArray(payload.requests)) setRequests(payload.requests);
+        if (payload.semesterMeta) setSemesterMeta(payload.semesterMeta);
+        window.setTimeout(() => {
+          applyingRemoteRef.current = false;
+        }, 150);
+      },
+      onStatusChange: (status, detail) => {
+        if (cancelled) return;
+        if (status === 'connected') {
+          setSyncStatus({ mode: 'firebase', message: detail ?? 'Firestore 연결됨' });
+        } else {
+          setSyncStatus({ mode: 'local', message: detail ?? '로컬 폴백 동기화' });
+        }
+      },
+    }).then((handle) => {
+      if (cancelled) {
+        handle?.disconnect();
+        return;
+      }
+      firebaseHandleRef.current = handle;
+    });
+
+    return () => {
+      cancelled = true;
+      firebaseHandleRef.current?.disconnect();
+      firebaseHandleRef.current = null;
+    };
+  }, [firebaseConfig]);
+
+  // 변경 시 IndexedDB 저장 + BroadcastChannel / Firebase 동기화
   useEffect(() => {
     if (!hydrated) return;
-    void saveWorkspaceToDb({ rooms, bookings, semesterMeta });
-  }, [rooms, bookings, semesterMeta, hydrated]);
+    void saveWorkspaceToDb({ rooms, bookings, requests, semesterMeta });
+    if (applyingRemoteRef.current) return;
 
-  const conflicts = useMemo(() => detectRoomConflicts(rooms, bookings), [rooms, bookings]);
-  const conflictsByBookingId = useMemo(() => indexConflictsByBooking(conflicts), [conflicts]);
+    tabChannelRef.current?.broadcast({ rooms, bookings, requests, semesterMeta });
+    if (firebaseHandleRef.current) {
+      void firebaseHandleRef.current
+        .pushWorkspace({ rooms, bookings, requests, semesterMeta })
+        .catch(() => {});
+    }
+  }, [rooms, bookings, requests, semesterMeta, hydrated]);
+
+  // 주차별 필터링 적용 일정
+  const visibleBookings = useMemo(
+    () => filterBookingsForWeek(bookings, activeWeekMonday),
+    [bookings, activeWeekMonday],
+  );
+
+  // 하드 충돌(critical) + 운영 경고(buffer/noise warning)
+  const issues = useMemo(
+    () => detectAllRoomIssues(rooms, visibleBookings),
+    [rooms, visibleBookings],
+  );
+  const conflicts = issues.critical;
+  const warnings = issues.warnings;
+  const conflictsByBookingId = useMemo(
+    () => indexConflictsByBooking(issues.all),
+    [issues.all],
+  );
 
   const conflictStats = useMemo(() => {
     let timeOverlap = 0;
@@ -95,12 +226,13 @@ export function useRoomSchedule() {
     }
     return {
       total: conflicts.length,
+      warningsTotal: warnings.length,
       timeOverlap,
       capacityExceeded,
       equipmentMissing,
       externalRestricted,
     };
-  }, [conflicts]);
+  }, [conflicts, warnings.length]);
 
   const pushHistory = useCallback((prev: BookingItem[]) => {
     setHistoryStack((stack) => [...stack.slice(-19), prev]);
@@ -130,7 +262,20 @@ export function useRoomSchedule() {
     [notify],
   );
 
-  // 예약 드래그 이동 (실시간 재검증 + P1 보호)
+  const saveFirebaseConfig = useCallback(
+    (cfg: FirebaseSyncConfig) => {
+      saveFirebaseSyncConfig(cfg);
+      setFirebaseConfigState(cfg);
+      notify(
+        cfg.enabled
+          ? `Firebase 실시간 동기화(${cfg.projectId}) 연결을 시도합니다.`
+          : '로컬 IndexedDB · 다중 탭 동기화 모드로 전환했습니다.',
+        'info',
+      );
+    },
+    [notify],
+  );
+
   const moveBookingSlot = useCallback(
     (
       bookingId: string,
@@ -173,10 +318,7 @@ export function useRoomSchedule() {
       if (newIssuesForThis.length === 0) {
         notify(`'${existing.title}' 이동 완료 — 해당 슬롯 충돌 없음`, 'success');
       } else {
-        notify(
-          `'${existing.title}' 이동됨 — 주의: ${newIssuesForThis[0].summary}`,
-          'warning',
-        );
+        notify(`'${existing.title}' 이동됨 — 주의: ${newIssuesForThis[0].summary}`, 'warning');
       }
       return { moved: true };
     },
@@ -246,6 +388,92 @@ export function useRoomSchedule() {
     [bookings, pushHistory, notify],
   );
 
+  const applyCustomBookingsPlan = useCallback(
+    (nextBookings: BookingItem[], label: string) => {
+      pushHistory(bookings);
+      setBookings(nextBookings);
+      setResolutionResult(null);
+      notify(`${label}이(가) 시간표에 적용되었습니다.`, 'success');
+    },
+    [bookings, pushHistory, notify],
+  );
+
+  // 교직원 대관 신청 제출 / 승인 / 반려
+  const submitRequest = useCallback(
+    (req: Omit<BookingRequest, 'id' | 'status' | 'submittedAt'>) => {
+      const created: BookingRequest = {
+        ...req,
+        id: `req-${Date.now()}`,
+        status: 'pending',
+        submittedAt: new Date().toISOString(),
+      };
+      setRequests((prev) => [created, ...prev]);
+      notify(`'${req.booking.title}' 대관 신청이 승인함에 접수되었습니다.`, 'success');
+    },
+    [notify],
+  );
+
+  const approveRequest = useCallback(
+    (requestId: string) => {
+      const target = requests.find((r) => r.id === requestId);
+      if (!target || target.status !== 'pending') return;
+
+      pushHistory(bookings);
+      const newBooking: BookingItem = {
+        ...target.booking,
+        id: `approved-${target.id}`,
+        locked: target.booking.priority === 1,
+      };
+      setBookings((prev) => [...prev, newBooking]);
+      setRequests((prev) =>
+        prev.map((r) =>
+          r.id === requestId
+            ? { ...r, status: 'approved', reviewedAt: new Date().toISOString() }
+            : r,
+        ),
+      );
+      setResolutionResult(null);
+      notify(`'${target.booking.title}' 대관 신청을 승인하고 시간표에 반영했습니다.`, 'success');
+    },
+    [requests, bookings, pushHistory, notify],
+  );
+
+  const rejectRequest = useCallback(
+    (requestId: string, reason: string) => {
+      setRequests((prev) =>
+        prev.map((r) =>
+          r.id === requestId
+            ? {
+                ...r,
+                status: 'rejected',
+                reviewedAt: new Date().toISOString(),
+                reviewNote: reason,
+              }
+            : r,
+        ),
+      );
+      notify('해당 대관 신청을 반려 처리했습니다.', 'info');
+    },
+    [notify],
+  );
+
+  const restoreWorkspace = useCallback(
+    (data: {
+      rooms: RoomSpec[];
+      bookings: BookingItem[];
+      requests: BookingRequest[];
+      semesterMeta: SemesterMeta;
+    }) => {
+      pushHistory(bookings);
+      setRooms(data.rooms);
+      setBookings(data.bookings);
+      setRequests(data.requests);
+      setSemesterMeta(data.semesterMeta);
+      setResolutionResult(null);
+    },
+    [bookings, pushHistory],
+  );
+
   const saveRoomsMaster = useCallback(
     (nextRooms: RoomSpec[]) => {
       setRooms(nextRooms);
@@ -260,7 +488,9 @@ export function useRoomSchedule() {
     await clearWorkspaceDb();
     setRooms(SAMPLE_ROOMS);
     setBookings(createSampleBookings());
+    setRequests(createSampleRequests());
     setSemesterMeta(DEFAULT_SEMESTER_META);
+    setActiveWeekMonday(null);
     setResolutionResult(null);
     notify(
       '표준 샘플(10개 특별실 · 120건 예약 · 의도적 충돌 8건 포함)로 초기화했습니다.',
@@ -297,6 +527,27 @@ export function useRoomSchedule() {
     [conflicts.length, rooms, bookings, apiKey, notify],
   );
 
+  const refineResolutions = useCallback(
+    async (instruction: string): Promise<void> => {
+      if (!resolutionResult || !instruction.trim()) return;
+      setIsSolving(true);
+      try {
+        const refined = await refineResolutionPipeline({
+          instruction: instruction.trim(),
+          previousResult: resolutionResult,
+          rooms,
+          bookings,
+          apiKey,
+        });
+        setResolutionResult(refined);
+        notify('추가 조건을 반영하여 대안 A/B를 재계산했습니다.', 'success');
+      } finally {
+        setIsSolving(false);
+      }
+    },
+    [resolutionResult, rooms, bookings, apiKey, notify],
+  );
+
   const applyResolutionOption = useCallback(
     (option: ResolutionOption) => {
       pushHistory(bookings);
@@ -313,15 +564,24 @@ export function useRoomSchedule() {
   return {
     rooms,
     bookings,
+    visibleBookings,
+    requests,
+    pendingRequestsCount: requests.filter((r) => r.status === 'pending').length,
     semesterMeta,
     setSemesterMeta,
+    activeWeekMonday,
+    setActiveWeekMonday,
     conflicts,
+    warnings,
     conflictsByBookingId,
     conflictStats,
     canUndo: historyStack.length > 0,
     undo,
     apiKey,
     saveApiKey,
+    firebaseConfig,
+    saveFirebaseConfig,
+    syncStatus,
     isSolving,
     resolutionResult,
     setResolutionResult,
@@ -332,9 +592,15 @@ export function useRoomSchedule() {
     deleteBooking,
     appendBookings,
     replaceBookingsFromImport,
+    applyCustomBookingsPlan,
+    submitRequest,
+    approveRequest,
+    rejectRequest,
+    restoreWorkspace,
     saveRoomsMaster,
     resetToSampleData,
     generateResolutions,
+    refineResolutions,
     applyResolutionOption,
   };
 }

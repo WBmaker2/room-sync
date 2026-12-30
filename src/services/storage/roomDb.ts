@@ -1,5 +1,10 @@
 import { openDB, DBSchema, IDBPDatabase } from 'idb';
-import { BookingItem, RoomSpec, SemesterMeta } from '../../types/roomSync';
+import {
+  BookingItem,
+  BookingRequest,
+  RoomSpec,
+  SemesterMeta,
+} from '../../types/roomSync';
 
 interface RoomSyncDbSchema extends DBSchema {
   workspace: {
@@ -8,6 +13,7 @@ interface RoomSyncDbSchema extends DBSchema {
       id: string;
       rooms: RoomSpec[];
       bookings: BookingItem[];
+      requests?: BookingRequest[];
       semesterMeta: SemesterMeta;
       updatedAt: string;
     };
@@ -23,6 +29,7 @@ const LS_FALLBACK_KEY = 'roomsync.workspace.backup';
 export interface PersistedWorkspace {
   rooms: RoomSpec[];
   bookings: BookingItem[];
+  requests?: BookingRequest[];
   semesterMeta: SemesterMeta;
   updatedAt: string;
 }
@@ -52,6 +59,7 @@ export async function loadWorkspaceFromDb(): Promise<PersistedWorkspace | null> 
         return {
           rooms: record.rooms,
           bookings: record.bookings,
+          requests: Array.isArray(record.requests) ? record.requests : undefined,
           semesterMeta: record.semesterMeta,
           updatedAt: record.updatedAt,
         };
@@ -88,7 +96,7 @@ export async function saveWorkspaceToDb(data: Omit<PersistedWorkspace, 'updatedA
       await db.put(STORE_NAME, payload);
     }
   } catch {
-    // ignore IDB write error, save to localStorage backup below
+    // ignore IDB write error
   }
 
   try {
@@ -97,6 +105,7 @@ export async function saveWorkspaceToDb(data: Omit<PersistedWorkspace, 'updatedA
       JSON.stringify({
         rooms: data.rooms,
         bookings: data.bookings,
+        requests: data.requests,
         semesterMeta: data.semesterMeta,
         updatedAt: payload.updatedAt,
       }),

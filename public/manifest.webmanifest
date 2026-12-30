@@ -1,0 +1,10 @@
+{
+  "name": "RoomSync — 특별실·강당·운동장 통합 대관 스케줄러",
+  "short_name": "RoomSync",
+  "description": "4계층 우선순위 기반 학교 특별실·강당·운동장 무충돌 대관 스케줄러 및 문 앞 시간표 .hwpx 생성기",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#f8fafc",
+  "theme_color": "#0f172a",
+  "lang": "ko"
+}

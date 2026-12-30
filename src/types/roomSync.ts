@@ -4,6 +4,10 @@ export type DayOfWeek = 'mon' | 'tue' | 'wed' | 'thu' | 'fri' | 'sat';
 
 export type RoomCategory = 'special' | 'hall' | 'outdoor' | 'multipurpose';
 
+export type BookingRecurrence = 'weekly' | 'single_date';
+
+export type NoiseLevel = 'quiet' | 'normal' | 'loud';
+
 export const DAY_ORDER: DayOfWeek[] = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
 
 export const WEEKDAY_ORDER: DayOfWeek[] = ['mon', 'tue', 'wed', 'thu', 'fri'];
@@ -129,6 +133,12 @@ export interface RoomSpec {
   contactExt: string;
   allowExternalOpen: boolean;
   usageRules: string[];
+  // v1.1+ 확장 운영 속성
+  turnaroundBufferMin?: number;       // 행사/실험 전후 세팅·정리 권장 버퍼(분)
+  noiseZone?: string;                 // 인접 소음 구역 ID (예: 'arts-wing', 'main-hall')
+  isQuietRoom?: boolean;              // 정숙 필요 공간 여부
+  weatherFallbackRoomIds?: string[];  // 우천·미세먼지 시 우선 대체 실내 공간 ID 목록
+  hourlyFeeWon?: number;              // 외부 개방 시간당 기준 사용료(원)
 }
 
 export interface BookingItem {
@@ -145,6 +155,11 @@ export interface BookingItem {
   attendees: number;
   requiredEquipment: string[];
   notes?: string;
+  // v1.1+ 확장 일정 속성
+  recurrence?: BookingRecurrence;     // 'weekly'(기본) | 'single_date'(특정일 단발)
+  specificDate?: string;              // YYYY-MM-DD (single_date일 때)
+  exceptionDates?: string[];          // YYYY-MM-DD[] (공휴일/시험기간 제외일)
+  noiseLevel?: NoiseLevel;            // 'quiet' | 'normal' | 'loud'
 }
 
 export type ConflictType =
@@ -152,7 +167,9 @@ export type ConflictType =
   | 'capacity_exceeded'
   | 'equipment_missing'
   | 'external_restricted'
-  | 'invalid_room';
+  | 'invalid_room'
+  | 'buffer_violation'
+  | 'noise_interference';
 
 export interface RoomConflict {
   id: string;
@@ -211,15 +228,24 @@ export interface ResolutionOption {
   };
 }
 
+export interface SolverConstraints {
+  pinnedBookingIds?: string[];
+  excludedDaysByBooking?: Record<string, DayOfWeek[]>;
+  preferredRoomByBooking?: Record<string, string>;
+  preferredDayByBooking?: Record<string, DayOfWeek>;
+}
+
 export interface ResolutionPipelineResult {
   source: 'gemini_code_execution' | 'local_solver' | 'gemini_repaired';
   model?: string;
+  interactionId?: string;
   optionRoomFirst: ResolutionOption;
   optionTimeFirst: ResolutionOption;
   pythonCode?: string;
   pythonOutput?: string;
   generatedAt: string;
   note?: string;
+  refinementHistory?: string[];
 }
 
 export interface SemesterMeta {
@@ -227,6 +253,29 @@ export interface SemesterMeta {
   semesterLabel: string;
   semesterStartDate: string; // YYYY-MM-DD (Monday of week 1)
   semesterEndDate: string;   // YYYY-MM-DD
+}
+
+// Phase C: 교직원 대관 신청 및 관리자 승인 워크플로우
+export type BookingRequestStatus = 'pending' | 'approved' | 'rejected';
+
+export interface BookingRequest {
+  id: string;
+  status: BookingRequestStatus;
+  submittedAt: string;
+  reviewedAt?: string;
+  reviewNote?: string;
+  booking: Omit<BookingItem, 'id' | 'locked'>;
+  purpose: string;
+}
+
+// Phase C: 선택적 Firebase 실시간 협업 설정
+export interface FirebaseSyncConfig {
+  enabled: boolean;
+  schoolCode: string;
+  apiKey: string;
+  authDomain: string;
+  projectId: string;
+  appId: string;
 }
 
 export function minutesToTime(min: number): string {
@@ -246,4 +295,29 @@ export function timeToMinutes(timeStr: string): number {
 
 export function formatTimeRange(startMin: number, endMin: number): string {
   return `${minutesToTime(startMin)}~${minutesToTime(endMin)}`;
+}
+
+export function getDayOfWeekFromDateStr(dateStr: string): DayOfWeek | null {
+  const match = dateStr.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!match) return null;
+  const d = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+  const dow = d.getDay(); // 0=Sun..6=Sat
+  const map: Record<number, DayOfWeek | null> = {
+    0: null,
+    1: 'mon',
+    2: 'tue',
+    3: 'wed',
+    4: 'thu',
+    5: 'fri',
+    6: 'sat',
+  };
+  return map[dow] ?? null;
+}
+
+export function addDaysToDateStr(dateStr: string, offsetDays: number): string {
+  const match = dateStr.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!match) return dateStr;
+  const d = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+  d.setDate(d.getDate() + offsetDays);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }

@@ -33,7 +33,13 @@ export const RoomMasterModal: React.FC<RoomMasterModalProps> = ({
 
   useEffect(() => {
     if (open) {
-      setDraftRooms(rooms.map((r) => ({ ...r, equipment: [...r.equipment], usageRules: [...r.usageRules] })));
+      setDraftRooms(
+        rooms.map((r) => ({
+          ...r,
+          equipment: [...r.equipment],
+          usageRules: [...r.usageRules],
+        })),
+      );
       setSelectedId(rooms[0]?.id ?? '');
       setCustomEquip('');
     }
@@ -80,6 +86,10 @@ export const RoomMasterModal: React.FC<RoomMasterModalProps> = ({
       managerDept: '교무기획부',
       contactExt: '내선 200',
       allowExternalOpen: false,
+      turnaroundBufferMin: 5,
+      noiseZone: 'main-2f',
+      isQuietRoom: false,
+      hourlyFeeWon: 0,
       usageRules: ['사용 후 정리정돈 및 전원 차단 확인'],
     };
     setDraftRooms((prev) => [...prev, newRoom]);
@@ -105,7 +115,7 @@ export const RoomMasterModal: React.FC<RoomMasterModalProps> = ({
       open={open}
       onClose={onClose}
       title="특별실·공용공간 마스터 설정"
-      subtitle="각 공간의 최대 수용인원, 보유 장비, 외부 개방 여부 및 문 앞 시간표 수칙을 관리합니다."
+      subtitle="수용인원, 보유 장비, 전환 버퍼, 소음 구역, 외부 개방 기준 사용료 및 수칙을 관리합니다."
       size="xl"
       footer={
         <>
@@ -162,7 +172,7 @@ export const RoomMasterModal: React.FC<RoomMasterModalProps> = ({
                     <div className="mt-0.5 flex items-center gap-2 text-xs text-slate-500">
                       <span>{room.maxCapacity}명</span>
                       <span>·</span>
-                      <span>장비 {room.equipment.length}종</span>
+                      <span>버퍼 {room.turnaroundBufferMin ?? 0}분</span>
                     </div>
                   </div>
                   {room.allowExternalOpen && (
@@ -301,16 +311,78 @@ export const RoomMasterModal: React.FC<RoomMasterModalProps> = ({
               </div>
             </div>
 
-            <div className="flex items-center gap-2.5 rounded-xl border border-amber-200 bg-amber-50/70 px-3.5 py-2.5">
-              <input
-                id="room-allow-external"
-                type="checkbox"
-                checked={activeRoom.allowExternalOpen}
-                onChange={(e) => updateRoom({ allowExternalOpen: e.target.checked })}
-                className="h-4 w-4 accent-amber-600 rounded"
-              />
-              <label htmlFor="room-allow-external" className="text-sm font-medium text-amber-950">
-                P4 외부 기관·지역사회 개방 허용 공간 (안전 동선 확보 완료)
+            {/* v1.1 확장 운영 속성: 전환 버퍼, 소음 구역, 시간당 외부 사용료 */}
+            <div className="grid grid-cols-1 gap-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 sm:grid-cols-3">
+              <div>
+                <label htmlFor="room-buffer" className="block text-xs font-semibold text-slate-700 mb-1">
+                  전환 세팅 버퍼 (분)
+                </label>
+                <input
+                  id="room-buffer"
+                  type="number"
+                  min={0}
+                  max={60}
+                  value={activeRoom.turnaroundBufferMin ?? 0}
+                  onChange={(e) =>
+                    updateRoom({ turnaroundBufferMin: Math.max(0, Number(e.target.value) || 0) })
+                  }
+                  className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                />
+              </div>
+              <div>
+                <label htmlFor="room-noise-zone" className="block text-xs font-semibold text-slate-700 mb-1">
+                  인접 소음 구역 코드
+                </label>
+                <input
+                  id="room-noise-zone"
+                  type="text"
+                  value={activeRoom.noiseZone ?? ''}
+                  onChange={(e) => updateRoom({ noiseZone: e.target.value })}
+                  placeholder="예: annex-arts"
+                  className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                />
+              </div>
+              <div>
+                <label htmlFor="room-fee" className="block text-xs font-semibold text-slate-700 mb-1">
+                  외부 개방 기준료 (원/시간)
+                </label>
+                <input
+                  id="room-fee"
+                  type="number"
+                  min={0}
+                  step={5000}
+                  value={activeRoom.hourlyFeeWon ?? 0}
+                  onChange={(e) =>
+                    updateRoom({ hourlyFeeWon: Math.max(0, Number(e.target.value) || 0) })
+                  }
+                  className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <label className="flex items-center gap-2.5 rounded-xl border border-amber-200 bg-amber-50/70 px-3.5 py-2.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={activeRoom.allowExternalOpen}
+                  onChange={(e) => updateRoom({ allowExternalOpen: e.target.checked })}
+                  className="h-4 w-4 accent-amber-600 rounded"
+                />
+                <span className="text-xs font-semibold text-amber-950">
+                  P4 외부 개방 허용 (안전 동선 확보)
+                </span>
+              </label>
+
+              <label className="flex items-center gap-2.5 rounded-xl border border-indigo-200 bg-indigo-50/60 px-3.5 py-2.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={Boolean(activeRoom.isQuietRoom)}
+                  onChange={(e) => updateRoom({ isQuietRoom: e.target.checked })}
+                  className="h-4 w-4 accent-indigo-600 rounded"
+                />
+                <span className="text-xs font-semibold text-indigo-950">
+                  정숙 보호 공간 (인접 소음 경고 활성)
+                </span>
               </label>
             </div>
 

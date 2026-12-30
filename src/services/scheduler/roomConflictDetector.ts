@@ -1,8 +1,13 @@
 import {
   BookingItem,
   DAY_LABELS,
+  DAY_ORDER,
+  DayOfWeek,
   RoomConflict,
   RoomSpec,
+  TIME_SLOT_PRESETS,
+  WEEKDAY_ORDER,
+  addDaysToDateStr,
   formatTimeRange,
 } from '../../types/roomSync';
 
@@ -34,6 +39,37 @@ export function getOverlapRange(
 }
 
 /**
+ * 특정 주차(weekStartMonday: YYYY-MM-DD) 기준으로 실제 유효한 일정만 필터링
+ * - weekStartMonday === null 이면 '대표 주간표' 모드로 모든 일정 표시
+ * - 특정 주차 지정 시:
+ *   - weekly 일정: 해당 요일 날짜가 exceptionDates에 없으면 포함
+ *   - single_date 일정: specificDate가 해당 주 [월~토] 범위 안에 있을 때만 포함
+ */
+export function filterBookingsForWeek(
+  bookings: BookingItem[],
+  weekStartMonday: string | null,
+): BookingItem[] {
+  if (!weekStartMonday) return bookings;
+
+  const weekDatesByDay = new Map<DayOfWeek, string>();
+  DAY_ORDER.forEach((d, idx) => {
+    weekDatesByDay.set(d, addDaysToDateStr(weekStartMonday, idx));
+  });
+  const weekEndSat = addDaysToDateStr(weekStartMonday, 5);
+
+  return bookings.filter((b) => {
+    if (b.recurrence === 'single_date' && b.specificDate) {
+      return b.specificDate >= weekStartMonday && b.specificDate <= weekEndSat;
+    }
+    const thisDayDate = weekDatesByDay.get(b.day);
+    if (thisDayDate && b.exceptionDates?.includes(thisDayDate)) {
+      return false;
+    }
+    return true;
+  });
+}
+
+/**
  * 예약이 특정 특별실의 수용인원·장비·외부개방 정책을 충족하는지 단일 검증
  */
 export function checkRoomCompatibility(
@@ -61,7 +97,7 @@ export function checkRoomCompatibility(
 }
 
 /**
- * 100% 결정론적 전체 충돌 감지기:
+ * 100% 결정론적 하드 충돌(critical) 감지기:
  * 1) 동일 공간·동일 요일 반열린구간 [startMin, endMin) 시간 겹침
  * 2) 수용인원 초과 (attendees > room.maxCapacity)
  * 3) 필수 장비 미충족 (requiredEquipment ⊄ room.equipment)
@@ -75,7 +111,6 @@ export function detectRoomConflicts(
   const roomMap = new Map<string, RoomSpec>(rooms.map((r) => [r.id, r]));
   const conflicts: RoomConflict[] = [];
 
-  // 1. 개별 예약의 공간 적합성 검사 (존재 여부, 정원, 필수 장비, 외부개방 정책)
   for (const booking of bookings) {
     const room = roomMap.get(booking.roomId);
     if (!room) {
@@ -135,17 +170,13 @@ export function detectRoomConflicts(
     }
   }
 
-  // 2. 동일 (roomId, day) 그룹 내 쌍별 시간 겹침 검사
   const byRoomDay = new Map<string, BookingItem[]>();
   for (const booking of bookings) {
     if (!roomMap.has(booking.roomId)) continue;
     const key = `${booking.roomId}::${booking.day}`;
     const list = byRoomDay.get(key);
-    if (list) {
-      list.push(booking);
-    } else {
-      byRoomDay.set(key, [booking]);
-    }
+    if (list) list.push(booking);
+    else byRoomDay.set(key, [booking]);
   }
 
   for (const [, list] of byRoomDay) {
@@ -158,8 +189,18 @@ export function detectRoomConflicts(
       const a = sorted[i];
       for (let j = i + 1; j < sorted.length; j++) {
         const b = sorted[j];
-        // 정렬되어 있으므로 b.startMin >= a.endMin 이면 이후 항목도 겹치지 않음
         if (b.startMin >= a.endMin) break;
+
+        // 두 일정 모두 서로 다른 날짜의 single_date라면 충돌 아님
+        if (
+          a.recurrence === 'single_date' &&
+          b.recurrence === 'single_date' &&
+          a.specificDate &&
+          b.specificDate &&
+          a.specificDate !== b.specificDate
+        ) {
+          continue;
+        }
 
         const overlap = getOverlapRange(a.startMin, a.endMin, b.startMin, b.endMin);
         if (overlap) {
@@ -181,6 +222,125 @@ export function detectRoomConflicts(
   }
 
   return conflicts;
+}
+
+/**
+ * v1.1 운영 경고(warning) 감지기:
+ * 1) buffer_violation: 동일 공간에서 앞뒤 일정 간격이 turnaroundBufferMin 미만(단, 비겹침)
+ * 2) noise_interference: 동일 noiseZone 내 loud 일정과 isQuietRoom(정숙실) 일정이 동시간대 겹침
+ */
+export function detectOperationalWarnings(
+  rooms: RoomSpec[],
+  bookings: BookingItem[],
+): RoomConflict[] {
+  const roomMap = new Map<string, RoomSpec>(rooms.map((r) => [r.id, r]));
+  const warnings: RoomConflict[] = [];
+
+  // 1) 전환 버퍼 위반 체크
+  const byRoomDay = new Map<string, BookingItem[]>();
+  for (const b of bookings) {
+    if (!roomMap.has(b.roomId)) continue;
+    const key = `${b.roomId}::${b.day}`;
+    const list = byRoomDay.get(key);
+    if (list) list.push(b);
+    else byRoomDay.set(key, [b]);
+  }
+
+  for (const [, list] of byRoomDay) {
+    if (list.length < 2) continue;
+    const room = roomMap.get(list[0].roomId)!;
+    const buffer = room.turnaroundBufferMin ?? 0;
+    if (buffer <= 0) continue;
+
+    const sorted = [...list].sort((a, b) => a.startMin - b.startMin || a.endMin - b.endMin);
+    for (let i = 0; i < sorted.length - 1; i++) {
+      const prev = sorted[i];
+      const next = sorted[i + 1];
+      const gap = next.startMin - prev.endMin;
+      if (gap >= 0 && gap < buffer) {
+        const pairIds = [prev.id, next.id].sort();
+        warnings.push({
+          id: `buffer:${pairIds[0]}:${pairIds[1]}`,
+          type: 'buffer_violation',
+          severity: 'warning',
+          roomId: room.id,
+          day: prev.day,
+          bookingIds: pairIds,
+          summary: `${room.name} ${DAY_LABELS[prev.day]} 전환 여유 부족 (${gap}분 < 권장 ${buffer}분): [${prev.title}] → [${next.title}]`,
+        });
+      }
+    }
+  }
+
+  // 2) 인접 구역 소음 간섭 경고
+  const byDay = new Map<DayOfWeek, BookingItem[]>();
+  for (const b of bookings) {
+    const list = byDay.get(b.day);
+    if (list) list.push(b);
+    else byDay.set(b.day, [b]);
+  }
+
+  for (const [day, list] of byDay) {
+    for (let i = 0; i < list.length; i++) {
+      const a = list[i];
+      const roomA = roomMap.get(a.roomId);
+      if (!roomA || !roomA.noiseZone) continue;
+
+      for (let j = i + 1; j < list.length; j++) {
+        const b = list[j];
+        if (a.roomId === b.roomId) continue;
+        const roomB = roomMap.get(b.roomId);
+        if (!roomB || roomB.noiseZone !== roomA.noiseZone) continue;
+
+        const aIsLoud = a.noiseLevel === 'loud';
+        const bIsLoud = b.noiseLevel === 'loud';
+        const aNeedsQuiet = Boolean(roomA.isQuietRoom) || a.noiseLevel === 'quiet';
+        const bNeedsQuiet = Boolean(roomB.isQuietRoom) || b.noiseLevel === 'quiet';
+
+        const interference = (aIsLoud && bNeedsQuiet) || (bIsLoud && aNeedsQuiet);
+        if (!interference) continue;
+
+        const overlap = getOverlapRange(a.startMin, a.endMin, b.startMin, b.endMin);
+        if (!overlap) continue;
+
+        const quietBooking = aNeedsQuiet ? a : b;
+        const loudBooking = aNeedsQuiet ? b : a;
+        const quietRoom = roomMap.get(quietBooking.roomId)!;
+        const loudRoom = roomMap.get(loudBooking.roomId)!;
+        const pairIds = [a.id, b.id].sort();
+
+        warnings.push({
+          id: `noise:${pairIds[0]}:${pairIds[1]}`,
+          type: 'noise_interference',
+          severity: 'warning',
+          roomId: quietRoom.id,
+          day,
+          bookingIds: pairIds,
+          overlapRange: overlap,
+          summary: `소음 간섭 주의 (${DAY_LABELS[day]} ${formatTimeRange(overlap.startMin, overlap.endMin)}): 인접 ${loudRoom.name} [${loudBooking.title}] ↔ 정숙 공간 ${quietRoom.name} [${quietBooking.title}]`,
+        });
+      }
+    }
+  }
+
+  return warnings;
+}
+
+export function detectAllRoomIssues(
+  rooms: RoomSpec[],
+  bookings: BookingItem[],
+): {
+  critical: RoomConflict[];
+  warnings: RoomConflict[];
+  all: RoomConflict[];
+} {
+  const critical = detectRoomConflicts(rooms, bookings);
+  const warnings = detectOperationalWarnings(rooms, bookings);
+  return {
+    critical,
+    warnings,
+    all: [...critical, ...warnings],
+  };
 }
 
 /**
@@ -240,4 +400,96 @@ export function indexConflictsByBooking(
     }
   }
   return map;
+}
+
+/**
+ * 키보드·모바일 접근성용: 특정 예약이 즉시 이동 가능한 무충돌 빈 슬롯 Top N 추천
+ */
+export function findRecommendedFreeSlots(
+  booking: Pick<BookingItem, 'id' | 'roomId' | 'day' | 'startMin' | 'endMin' | 'attendees' | 'requiredEquipment' | 'priority'>,
+  rooms: RoomSpec[],
+  allBookings: BookingItem[],
+  limit = 4,
+): Array<{
+  roomId: string;
+  roomName: string;
+  day: DayOfWeek;
+  startMin: number;
+  endMin: number;
+  tag: string;
+  score: number;
+}> {
+  const duration = Math.max(30, booking.endMin - booking.startMin);
+  const days = booking.priority === 4 ? DAY_ORDER : WEEKDAY_ORDER;
+  const results: Array<{
+    roomId: string;
+    roomName: string;
+    day: DayOfWeek;
+    startMin: number;
+    endMin: number;
+    tag: string;
+    score: number;
+  }> = [];
+
+  const isFree = (roomId: string, day: DayOfWeek, s: number, e: number) =>
+    !allBookings.some(
+      (b) =>
+        b.id !== booking.id &&
+        b.roomId === roomId &&
+        b.day === day &&
+        intervalsOverlap(b.startMin, b.endMin, s, e),
+    );
+
+  for (const room of rooms) {
+    const compat = checkRoomCompatibility(booking, room);
+    if (!compat.compatible) continue;
+
+    for (const day of days) {
+      for (const preset of TIME_SLOT_PRESETS) {
+        const s = preset.startMin;
+        const e = s + duration;
+        if (booking.priority === 4 && day !== 'sat' && s < 960) continue;
+        if (
+          room.id === booking.roomId &&
+          day === booking.day &&
+          s === booking.startMin
+        ) {
+          continue;
+        }
+        if (!isFree(room.id, day, s, e)) continue;
+
+        const sameTime = day === booking.day && s === booking.startMin;
+        const sameRoom = room.id === booking.roomId;
+        const timeDist = Math.abs(s - booking.startMin);
+        const dayDist = Math.abs(DAY_ORDER.indexOf(day) - DAY_ORDER.indexOf(booking.day));
+
+        let score = 0;
+        let tag = '대체 공간·시간';
+        if (sameTime && !sameRoom) {
+          score = 10 + Math.floor((room.maxCapacity - booking.attendees) / 20);
+          tag = '동일 시간 · 대체 공간';
+        } else if (sameRoom && day === booking.day) {
+          score = 20 + Math.floor(timeDist / 10);
+          tag = '동일 공간 · 인접 교시';
+        } else if (sameRoom) {
+          score = 45 + dayDist * 10 + Math.floor(timeDist / 30);
+          tag = '동일 공간 · 다른 요일';
+        } else {
+          score = 80 + dayDist * 15 + Math.floor(timeDist / 30);
+        }
+
+        results.push({
+          roomId: room.id,
+          roomName: room.name,
+          day,
+          startMin: s,
+          endMin: e,
+          tag,
+          score,
+        });
+      }
+    }
+  }
+
+  return results.sort((a, b) => a.score - b.score).slice(0, limit);
 }
