@@ -1,0 +1,421 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { AlertTriangle, Lock, Trash2 } from 'lucide-react';
+import {
+  BookingItem,
+  DAY_FULL_LABELS,
+  DAY_ORDER,
+  DayOfWeek,
+  EQUIPMENT_PRESETS,
+  PRIORITY_META,
+  PriorityLevel,
+  RoomSpec,
+  TIME_SLOT_PRESETS,
+  minutesToTime,
+  timeToMinutes,
+} from '../types/roomSync';
+import { checkRoomCompatibility } from '../services/scheduler/roomConflictDetector';
+import { ModalDialog } from './ModalDialog';
+
+interface BookingEditorModalProps {
+  open: boolean;
+  onClose: () => void;
+  rooms: RoomSpec[];
+  initialBooking?: BookingItem | null;
+  presetSlot?: { roomId: string; day: DayOfWeek; startMin: number; endMin: number } | null;
+  onSave: (booking: BookingItem) => void;
+  onDelete?: (bookingId: string) => void;
+}
+
+export const BookingEditorModal: React.FC<BookingEditorModalProps> = ({
+  open,
+  onClose,
+  rooms,
+  initialBooking,
+  presetSlot,
+  onSave,
+  onDelete,
+}) => {
+  const isEditing = Boolean(initialBooking);
+
+  const [title, setTitle] = useState('');
+  const [roomId, setRoomId] = useState(rooms[0]?.id ?? '');
+  const [day, setDay] = useState<DayOfWeek>('wed');
+  const [startStr, setStartStr] = useState('14:40');
+  const [endStr, setEndStr] = useState('15:30');
+  const [priority, setPriority] = useState<PriorityLevel>(3);
+  const [department, setDepartment] = useState('방과후교육부');
+  const [requester, setRequester] = useState('');
+  const [attendees, setAttendees] = useState(28);
+  const [requiredEquipment, setRequiredEquipment] = useState<string[]>([]);
+  const [notes, setNotes] = useState('');
+  const [errorMsg, setErrorMsg] = useState('');
+
+  useEffect(() => {
+    if (!open) return;
+    setErrorMsg('');
+    if (initialBooking) {
+      setTitle(initialBooking.title);
+      setRoomId(initialBooking.roomId);
+      setDay(initialBooking.day);
+      setStartStr(minutesToTime(initialBooking.startMin));
+      setEndStr(minutesToTime(initialBooking.endMin));
+      setPriority(initialBooking.priority);
+      setDepartment(initialBooking.department);
+      setRequester(initialBooking.requester);
+      setAttendees(initialBooking.attendees);
+      setRequiredEquipment([...initialBooking.requiredEquipment]);
+      setNotes(initialBooking.notes ?? '');
+    } else {
+      setTitle('');
+      setRoomId(presetSlot?.roomId ?? rooms[0]?.id ?? '');
+      setDay(presetSlot?.day ?? 'wed');
+      setStartStr(minutesToTime(presetSlot?.startMin ?? 880));
+      setEndStr(minutesToTime(presetSlot?.endMin ?? 930));
+      setPriority(3);
+      setDepartment('방과후교육부');
+      setRequester('');
+      setAttendees(28);
+      setRequiredEquipment([]);
+      setNotes('');
+    }
+  }, [open, initialBooking, presetSlot, rooms]);
+
+  const selectedRoom = useMemo(
+    () => rooms.find((r) => r.id === roomId),
+    [rooms, roomId],
+  );
+
+  const liveCompat = useMemo(() => {
+    if (!selectedRoom) return null;
+    return checkRoomCompatibility({ attendees, requiredEquipment, priority }, selectedRoom);
+  }, [selectedRoom, attendees, requiredEquipment, priority]);
+
+  const toggleEquip = (tag: string) => {
+    setRequiredEquipment((prev) =>
+      prev.includes(tag) ? prev.filter((item) => item !== tag) : [...prev, tag],
+    );
+  };
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const startMin = timeToMinutes(startStr);
+    const endMin = timeToMinutes(endStr);
+    if (!title.trim()) {
+      setErrorMsg('일정명을 입력해 주세요.');
+      return;
+    }
+    if (endMin <= startMin) {
+      setErrorMsg('종료 시각은 시작 시각보다 늦어야 합니다.');
+      return;
+    }
+
+    onSave({
+      id: initialBooking?.id ?? `bk-${Date.now()}`,
+      roomId,
+      day,
+      startMin,
+      endMin,
+      title: title.trim(),
+      department: department.trim() || '교무기획부',
+      requester: requester.trim() || '담당 교사',
+      priority,
+      locked: priority === 1,
+      attendees: Math.max(1, attendees),
+      requiredEquipment,
+      notes: notes.trim() || undefined,
+    });
+    onClose();
+  };
+
+  return (
+    <ModalDialog
+      open={open}
+      onClose={onClose}
+      title={isEditing ? '대관 일정 편집' : '새 대관 일정 등록'}
+      subtitle="우선순위(P1~P4)와 참여 인원·필수 장비를 입력하면 실시간 충돌 여부를 자동 판별합니다."
+      size="md"
+    >
+      <form onSubmit={handleSubmit} className="space-y-4">
+        {errorMsg && (
+          <div
+            role="alert"
+            className="rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-sm font-medium text-rose-800"
+          >
+            {errorMsg}
+          </div>
+        )}
+
+        <div>
+          <label htmlFor="bk-title" className="block text-xs font-semibold text-slate-700 mb-1">
+            일정 / 수업명 *
+          </label>
+          <input
+            id="bk-title"
+            type="text"
+            required
+            autoFocus
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+            placeholder="예: 3학년 진로진학 특강, AI로봇 동아리"
+            className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+          />
+        </div>
+
+        <fieldset className="space-y-2">
+          <legend className="text-xs font-semibold text-slate-700">4계층 우선순위 *</legend>
+          <div className="grid grid-cols-2 gap-2">
+            {([1, 2, 3, 4] as PriorityLevel[]).map((level) => {
+              const meta = PRIORITY_META[level];
+              const checked = priority === level;
+              return (
+                <label
+                  key={level}
+                  className={`flex cursor-pointer items-start gap-2 rounded-xl border p-2.5 transition-all ${
+                    checked
+                      ? 'border-indigo-500 bg-indigo-50/70 ring-1 ring-indigo-500'
+                      : 'border-slate-200 bg-white hover:bg-slate-50'
+                  }`}
+                >
+                  <input
+                    type="radio"
+                    name="priority"
+                    value={level}
+                    checked={checked}
+                    onChange={() => setPriority(level)}
+                    className="mt-0.5 accent-indigo-600"
+                  />
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1 text-xs font-bold text-slate-900">
+                      {level === 1 && <Lock className="h-3 w-3 text-slate-700" />}
+                      <span>{meta.code} {meta.shortLabel}</span>
+                    </div>
+                    <div className="text-[11px] text-slate-500 leading-tight mt-0.5">
+                      {meta.description}
+                    </div>
+                  </div>
+                </label>
+              );
+            })}
+          </div>
+        </fieldset>
+
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div>
+            <label htmlFor="bk-room" className="block text-xs font-semibold text-slate-700 mb-1">
+              사용 공간 *
+            </label>
+            <select
+              id="bk-room"
+              value={roomId}
+              onChange={(e) => setRoomId(e.target.value)}
+              className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+            >
+              {rooms.map((r) => (
+                <option key={r.id} value={r.id}>
+                  {r.name} (최대 {r.maxCapacity}명{r.allowExternalOpen ? ' · 개방가능' : ''})
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label htmlFor="bk-day" className="block text-xs font-semibold text-slate-700 mb-1">
+              요일 *
+            </label>
+            <select
+              id="bk-day"
+              value={day}
+              onChange={(e) => setDay(e.target.value as DayOfWeek)}
+              className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+            >
+              {DAY_ORDER.map((d) => (
+                <option key={d} value={d}>
+                  {DAY_FULL_LABELS[d]}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        {/* 교시 빠른 선택 */}
+        <div className="space-y-1.5">
+          <div className="text-xs font-semibold text-slate-700">시간대 (교시 빠른 선택)</div>
+          <div className="flex flex-wrap gap-1.5">
+            {TIME_SLOT_PRESETS.map((preset) => (
+              <button
+                key={preset.id}
+                type="button"
+                onClick={() => {
+                  setStartStr(minutesToTime(preset.startMin));
+                  setEndStr(minutesToTime(preset.endMin));
+                }}
+                className="rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-medium text-slate-700 hover:border-indigo-300 hover:bg-indigo-50 hover:text-indigo-700"
+              >
+                {preset.shortLabel}
+              </button>
+            ))}
+          </div>
+          <div className="grid grid-cols-2 gap-3 pt-1">
+            <div>
+              <label htmlFor="bk-start" className="block text-xs text-slate-600 mb-1">
+                시작 시각
+              </label>
+              <input
+                id="bk-start"
+                type="time"
+                value={startStr}
+                onChange={(e) => setStartStr(e.target.value)}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+            </div>
+            <div>
+              <label htmlFor="bk-end" className="block text-xs text-slate-600 mb-1">
+                종료 시각
+              </label>
+              <input
+                id="bk-end"
+                type="time"
+                value={endStr}
+                onChange={(e) => setEndStr(e.target.value)}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+            </div>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+          <div>
+            <label htmlFor="bk-dept" className="block text-xs font-semibold text-slate-700 mb-1">
+              담당 부서
+            </label>
+            <input
+              id="bk-dept"
+              type="text"
+              value={department}
+              onChange={(e) => setDepartment(e.target.value)}
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+            />
+          </div>
+          <div>
+            <label htmlFor="bk-req" className="block text-xs font-semibold text-slate-700 mb-1">
+              담당자/교사
+            </label>
+            <input
+              id="bk-req"
+              type="text"
+              value={requester}
+              onChange={(e) => setRequester(e.target.value)}
+              placeholder="예: 정유진"
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+            />
+          </div>
+          <div>
+            <label htmlFor="bk-att" className="block text-xs font-semibold text-slate-700 mb-1">
+              참여 인원 (명)
+            </label>
+            <input
+              id="bk-att"
+              type="number"
+              min={1}
+              max={2000}
+              value={attendees}
+              onChange={(e) => setAttendees(Math.max(1, Number(e.target.value) || 1))}
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+            />
+          </div>
+        </div>
+
+        <fieldset className="space-y-1.5">
+          <legend className="text-xs font-semibold text-slate-700">필수 장비 조건</legend>
+          <div className="flex flex-wrap gap-1.5">
+            {EQUIPMENT_PRESETS.map((tag) => {
+              const active = requiredEquipment.includes(tag);
+              return (
+                <button
+                  key={tag}
+                  type="button"
+                  onClick={() => toggleEquip(tag)}
+                  aria-pressed={active}
+                  className={`rounded-full border px-2.5 py-1 text-xs font-medium transition-colors ${
+                    active
+                      ? 'border-indigo-500 bg-indigo-600 text-white'
+                      : 'border-slate-300 bg-white text-slate-600 hover:bg-slate-50'
+                  }`}
+                >
+                  {tag}
+                </button>
+              );
+            })}
+          </div>
+        </fieldset>
+
+        {/* 실시간 공간 적합성 경고 */}
+        {liveCompat && !liveCompat.compatible && (
+          <div className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950 space-y-1">
+            <div className="flex items-center gap-1.5 font-bold text-amber-900">
+              <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0" />
+              <span>선택한 공간({selectedRoom?.name})에 제약 위반이 감지되었습니다</span>
+            </div>
+            {liveCompat.capacityExceeded && (
+              <p>· 정원 초과: 참여 {attendees}명 &gt; 최대 {selectedRoom?.maxCapacity}명</p>
+            )}
+            {liveCompat.missingEquipment.length > 0 && (
+              <p>· 필수 장비 미보유: {liveCompat.missingEquipment.join(', ')}</p>
+            )}
+            {liveCompat.externalRestricted && (
+              <p>· 외부 개방(P4) 비허용 특별실입니다. 등록 후 자동 조정안으로 개방 가능 공간으로 이동할 수 있습니다.</p>
+            )}
+          </div>
+        )}
+
+        <div>
+          <label htmlFor="bk-notes" className="block text-xs font-semibold text-slate-700 mb-1">
+            비고 / 협의 메모
+          </label>
+          <input
+            id="bk-notes"
+            type="text"
+            value={notes}
+            onChange={(e) => setNotes(e.target.value)}
+            placeholder="특이사항이나 외부 강사 장비 요청 사항"
+            className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+          />
+        </div>
+
+        <div className="flex items-center justify-between border-t border-slate-200 pt-3">
+          {isEditing && initialBooking && onDelete ? (
+            <button
+              type="button"
+              onClick={() => {
+                onDelete(initialBooking.id);
+                onClose();
+              }}
+              className="inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold text-rose-600 hover:bg-rose-50"
+            >
+              <Trash2 className="h-4 w-4" />
+              일정 삭제
+            </button>
+          ) : (
+            <span />
+          )}
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
+            >
+              취소
+            </button>
+            <button
+              type="submit"
+              className="rounded-lg bg-indigo-600 px-5 py-2 text-sm font-semibold text-white hover:bg-indigo-700"
+            >
+              {isEditing ? '변경 저장' : '일정 등록'}
+            </button>
+          </div>
+        </div>
+      </form>
+    </ModalDialog>
+  );
+};

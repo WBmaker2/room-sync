@@ -1,0 +1,341 @@
+import React, { useMemo, useState } from 'react';
+import {
+  Archive,
+  Calendar,
+  Download,
+  FileText,
+  Loader2,
+  Printer,
+} from 'lucide-react';
+import {
+  BookingItem,
+  DAY_LABELS,
+  DAY_ORDER,
+  DayOfWeek,
+  PRIORITY_META,
+  RoomSpec,
+  SemesterMeta,
+  TIME_SLOT_PRESETS,
+  WEEKDAY_ORDER,
+  formatTimeRange,
+} from '../types/roomSync';
+import { intervalsOverlap } from '../services/scheduler/roomConflictDetector';
+import {
+  HWPX_MIMETYPE,
+  buildAllRoomsHwpxZip,
+  buildRoomSignHwpx,
+  sanitizeFileName,
+  triggerBinaryDownload,
+} from '../services/export/roomSignHwpxBuilder';
+import {
+  buildRoomIcsCalendar,
+  downloadTextFile,
+} from '../services/export/roomIcsExporter';
+import { ModalDialog } from './ModalDialog';
+
+interface DoorSignPreviewModalProps {
+  open: boolean;
+  onClose: () => void;
+  rooms: RoomSpec[];
+  bookings: BookingItem[];
+  semesterMeta: SemesterMeta;
+  onUpdateSemesterMeta: (meta: SemesterMeta) => void;
+  initialRoomId: string;
+  onNotify: (msg: string, tone?: 'info' | 'success' | 'warning' | 'error') => void;
+}
+
+export const DoorSignPreviewModal: React.FC<DoorSignPreviewModalProps> = ({
+  open,
+  onClose,
+  rooms,
+  bookings,
+  semesterMeta,
+  onUpdateSemesterMeta,
+  initialRoomId,
+  onNotify,
+}) => {
+  const [selectedRoomId, setSelectedRoomId] = useState(initialRoomId || rooms[0]?.id || '');
+  const [busyAction, setBusyAction] = useState<string | null>(null);
+
+  const activeRoom =
+    rooms.find((r) => r.id === selectedRoomId) ?? rooms[0];
+
+  const roomBookings = useMemo(
+    () => (activeRoom ? bookings.filter((b) => b.roomId === activeRoom.id) : []),
+    [bookings, activeRoom],
+  );
+
+  const hasSat = useMemo(() => roomBookings.some((b) => b.day === 'sat'), [roomBookings]);
+  const activeDays: DayOfWeek[] = hasSat ? DAY_ORDER : WEEKDAY_ORDER;
+
+  const handleDownloadSingleHwpx = async () => {
+    if (!activeRoom) return;
+    setBusyAction('single');
+    try {
+      const bytes = await buildRoomSignHwpx(activeRoom, bookings, semesterMeta);
+      const fileName = `${sanitizeFileName(activeRoom.name)}_${sanitizeFileName(semesterMeta.semesterLabel)}_주간시간표.hwpx`;
+      triggerBinaryDownload(bytes, fileName, HWPX_MIMETYPE);
+      onNotify(`'${fileName}' 문 앞 시간표(.hwpx)를 내려받았습니다.`, 'success');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleDownloadAllZip = async () => {
+    setBusyAction('zip');
+    try {
+      const { zipBytes, fileNames } = await buildAllRoomsHwpxZip(
+        rooms,
+        bookings,
+        semesterMeta,
+      );
+      const zipName = `${sanitizeFileName(semesterMeta.schoolName)}_전체특별실_${sanitizeFileName(semesterMeta.semesterLabel)}_문앞시간표_HWPX.zip`;
+      triggerBinaryDownload(zipBytes, zipName, 'application/zip');
+      onNotify(
+        `총 ${fileNames.length}개 특별실 문 앞 시간표(.hwpx) 일괄 ZIP을 생성했습니다.`,
+        'success',
+      );
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleDownloadIcs = (scope: 'room' | 'all') => {
+    const { icsContent, fileName } = buildRoomIcsCalendar(
+      rooms,
+      bookings,
+      semesterMeta,
+      scope === 'room' ? activeRoom?.id : undefined,
+    );
+    downloadTextFile(icsContent, fileName, 'text/calendar;charset=utf-8');
+    onNotify(`'${fileName}' 캘린더(.ics)를 내려받았습니다.`, 'success');
+  };
+
+  return (
+    <ModalDialog
+      open={open}
+      onClose={onClose}
+      title="특별실 문 앞 부착용 주간 시간표 (.hwpx / .ics / A4 인쇄)"
+      subtitle="A4 가로 1장 맞춤형 큰 글꼴 레이아웃 · 전체 특별실 1클릭 일괄 ZIP 지원"
+      size="xl"
+    >
+      <div className="space-y-4">
+        {/* 상단 메타 및 다운로드 액션 바 */}
+        <div className="grid grid-cols-1 gap-3 rounded-xl border border-slate-200 bg-slate-50 p-3.5 lg:grid-cols-[1fr_auto]">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <div>
+              <label htmlFor="export-room-select" className="sr-only">
+                미리볼 특별실 선택
+              </label>
+              <select
+                id="export-room-select"
+                value={activeRoom?.id ?? ''}
+                onChange={(e) => setSelectedRoomId(e.target.value)}
+                className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-900"
+              >
+                {rooms.map((r) => (
+                  <option key={r.id} value={r.id}>
+                    {r.name} ({bookings.filter((b) => b.roomId === r.id).length}건)
+                  </option>
+                ))}
+              </select>
+            </div>
+            <input
+              type="text"
+              aria-label="학교명"
+              value={semesterMeta.schoolName}
+              onChange={(e) =>
+                onUpdateSemesterMeta({ ...semesterMeta, schoolName: e.target.value })
+              }
+              className="w-36 rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs font-medium"
+            />
+            <input
+              type="text"
+              aria-label="학기명"
+              value={semesterMeta.semesterLabel}
+              onChange={(e) =>
+                onUpdateSemesterMeta({ ...semesterMeta, semesterLabel: e.target.value })
+              }
+              className="w-28 rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs font-medium"
+            />
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void handleDownloadAllZip()}
+              disabled={busyAction !== null}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+            >
+              {busyAction === 'zip' ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Archive className="h-3.5 w-3.5 text-amber-300" />
+              )}
+              전체 {rooms.length}개 .hwpx 일괄 ZIP
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void handleDownloadSingleHwpx()}
+              disabled={busyAction !== null || !activeRoom}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+            >
+              {busyAction === 'single' ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <FileText className="h-3.5 w-3.5" />
+              )}
+              선택 공간 .hwpx
+            </button>
+
+            <button
+              type="button"
+              onClick={() => handleDownloadIcs('room')}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+            >
+              <Calendar className="h-3.5 w-3.5 text-teal-600" />
+              선택 .ics
+            </button>
+
+            <button
+              type="button"
+              onClick={() => handleDownloadIcs('all')}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+            >
+              <Download className="h-3.5 w-3.5 text-slate-600" />
+              전체 .ics
+            </button>
+
+            <button
+              type="button"
+              onClick={() => window.print()}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+            >
+              <Printer className="h-3.5 w-3.5" />
+              A4 인쇄
+            </button>
+          </div>
+        </div>
+
+        {/* A4 가로 문 앞 시간표 미리보기 시트 */}
+        {activeRoom && (
+          <div
+            id="door-sign-print-sheet"
+            className="rounded-xl border-2 border-slate-300 bg-white p-5 shadow-sm space-y-3"
+          >
+            {/* 배너 */}
+            <div className="rounded-lg bg-slate-900 px-5 py-3.5 text-center text-white">
+              <div className="text-lg font-extrabold tracking-tight">
+                [ {activeRoom.name} 주간 통합 사용 시간표 ({semesterMeta.semesterLabel}) ]
+              </div>
+              <div className="mt-1 text-xs text-slate-200">
+                {semesterMeta.schoolName} · 위치: {activeRoom.location} · 최대 수용인원:{' '}
+                {activeRoom.maxCapacity}명 · 보유장비: {activeRoom.equipment.join(', ')} · 관리:{' '}
+                {activeRoom.managerDept} {activeRoom.managerName} ({activeRoom.contactExt})
+              </div>
+            </div>
+
+            {/* 주간 표 */}
+            <div className="overflow-x-auto">
+              <table className="w-full border-collapse text-xs">
+                <thead>
+                  <tr className="bg-slate-200/80 text-slate-900">
+                    <th className="w-28 border border-slate-300 px-2 py-2 font-bold">교시 / 시간</th>
+                    {activeDays.map((day) => (
+                      <th key={day} className="border border-slate-300 px-2 py-2 font-bold">
+                        {DAY_LABELS[day]}요일
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {TIME_SLOT_PRESETS.map((slot) => (
+                    <tr key={slot.id}>
+                      <th className="border border-slate-300 bg-slate-100 px-2 py-2 text-center font-semibold text-slate-800">
+                        <div>{slot.shortLabel}</div>
+                        <div className="text-[10px] font-normal text-slate-500">
+                          {formatTimeRange(slot.startMin, slot.endMin)}
+                        </div>
+                      </th>
+                      {activeDays.map((day) => {
+                        const matched = roomBookings
+                          .filter(
+                            (b) =>
+                              b.day === day &&
+                              intervalsOverlap(b.startMin, b.endMin, slot.startMin, slot.endMin),
+                          )
+                          .sort((a, b) => a.priority - b.priority || a.startMin - b.startMin);
+
+                        if (matched.length === 0) {
+                          return (
+                            <td
+                              key={day}
+                              className="border border-slate-300 px-2 py-2 text-center text-slate-300"
+                            >
+                              -
+                            </td>
+                          );
+                        }
+
+                        const topPriority = matched[0].priority;
+                        const bgClass =
+                          topPriority === 1
+                            ? 'bg-slate-100/90'
+                            : topPriority === 2
+                              ? 'bg-indigo-50/90'
+                              : topPriority === 3
+                                ? 'bg-teal-50/90'
+                                : 'bg-amber-50/90';
+
+                        return (
+                          <td
+                            key={day}
+                            className={`border border-slate-300 px-2 py-1.5 text-center align-middle ${bgClass}`}
+                          >
+                            <div className="space-y-1">
+                              {matched.map((b) => (
+                                <div key={b.id}>
+                                  <div className="font-bold text-slate-900 leading-tight">
+                                    [{PRIORITY_META[b.priority].code}] {b.title}
+                                  </div>
+                                  <div className="text-[10px] text-slate-600">
+                                    {b.department} {b.requester} ({b.attendees}명)
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          </td>
+                        );
+                      })}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            {/* 하단 사용 수칙 */}
+            <div className="rounded-lg border border-slate-300 bg-slate-50 px-4 py-3 text-xs space-y-1">
+              <div className="font-bold text-slate-800">■ {activeRoom.name} 사용 수칙 및 안전 안내</div>
+              <div className="text-slate-700 leading-relaxed">
+                {activeRoom.usageRules.map((rule, idx) => (
+                  <span key={idx} className="mr-4 inline-block">
+                    {idx + 1}. {rule}
+                  </span>
+                ))}
+              </div>
+              <div className="pt-1 text-[11px] text-slate-500 border-t border-slate-200 flex flex-wrap justify-between gap-2">
+                <span>
+                  ※ 범례: [P1] 정규수업(고정) · [P2] 학사행사 · [P3] 방과후·늘봄·동아리 · [P4] 외부개방
+                </span>
+                <span>
+                  대관 변경 문의: {activeRoom.managerDept} {activeRoom.managerName} ({activeRoom.contactExt})
+                </span>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+    </ModalDialog>
+  );
+};
