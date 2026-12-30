@@ -6,7 +6,7 @@ import {
   DAY_ORDER,
   RoomSpec,
   SemesterMeta,
-  TIME_SLOT_PRESETS,
+  getActiveTimeSlots,
 } from '../types/roomSync';
 import {
   computeUtilizationAnalytics,
@@ -35,9 +35,10 @@ export const AnalyticsModal: React.FC<AnalyticsModalProps> = ({
   onSelectRoom,
   onNotify,
 }) => {
+  const timeSlots = useMemo(() => getActiveTimeSlots(semesterMeta), [semesterMeta]);
   const report = useMemo(
-    () => computeUtilizationAnalytics(rooms, bookings),
-    [rooms, bookings],
+    () => computeUtilizationAnalytics(rooms, bookings, timeSlots),
+    [rooms, bookings, timeSlots],
   );
 
   const heatmapLookup = useMemo(() => {
@@ -235,7 +236,7 @@ export const AnalyticsModal: React.FC<AnalyticsModalProps> = ({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {TIME_SLOT_PRESETS.map((slot) => (
+                  {timeSlots.map((slot) => (
                     <tr key={slot.id}>
                       <th className="bg-slate-50 px-2 py-1.5 font-semibold text-slate-700">
                         {slot.shortLabel}

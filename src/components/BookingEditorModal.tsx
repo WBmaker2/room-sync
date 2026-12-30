@@ -11,8 +11,10 @@ import {
   NoiseLevel,
   PRIORITY_META,
   PriorityLevel,
+  ResourceAllocation,
   RoomSpec,
-  TIME_SLOT_PRESETS,
+  SharedResource,
+  TimeSlotPreset,
   formatTimeRange,
   getDayOfWeekFromDateStr,
   minutesToTime,
@@ -29,6 +31,8 @@ interface BookingEditorModalProps {
   onClose: () => void;
   rooms: RoomSpec[];
   allBookings: BookingItem[];
+  timeSlots: TimeSlotPreset[];
+  sharedResources: SharedResource[];
   initialBooking?: BookingItem | null;
   presetSlot?: { roomId: string; day: DayOfWeek; startMin: number; endMin: number } | null;
   onSave: (booking: BookingItem) => void;
@@ -40,6 +44,8 @@ export const BookingEditorModal: React.FC<BookingEditorModalProps> = ({
   onClose,
   rooms,
   allBookings,
+  timeSlots,
+  sharedResources,
   initialBooking,
   presetSlot,
   onSave,
@@ -57,6 +63,7 @@ export const BookingEditorModal: React.FC<BookingEditorModalProps> = ({
   const [requester, setRequester] = useState('');
   const [attendees, setAttendees] = useState(28);
   const [requiredEquipment, setRequiredEquipment] = useState<string[]>([]);
+  const [resourceAllocs, setResourceAllocs] = useState<ResourceAllocation[]>([]);
   const [recurrence, setRecurrence] = useState<BookingRecurrence>('weekly');
   const [specificDate, setSpecificDate] = useState('2026-09-10');
   const [noiseLevel, setNoiseLevel] = useState<NoiseLevel>('normal');
@@ -77,6 +84,7 @@ export const BookingEditorModal: React.FC<BookingEditorModalProps> = ({
       setRequester(initialBooking.requester);
       setAttendees(initialBooking.attendees);
       setRequiredEquipment([...initialBooking.requiredEquipment]);
+      setResourceAllocs((initialBooking.sharedResources ?? []).map((a) => ({ ...a })));
       setRecurrence(initialBooking.recurrence ?? 'weekly');
       setSpecificDate(initialBooking.specificDate ?? '2026-09-10');
       setNoiseLevel(initialBooking.noiseLevel ?? 'normal');
@@ -92,6 +100,7 @@ export const BookingEditorModal: React.FC<BookingEditorModalProps> = ({
       setRequester('');
       setAttendees(28);
       setRequiredEquipment([]);
+      setResourceAllocs([]);
       setRecurrence('weekly');
       setSpecificDate('2026-09-10');
       setNoiseLevel('normal');
@@ -128,8 +137,17 @@ export const BookingEditorModal: React.FC<BookingEditorModalProps> = ({
       rooms,
       allBookings,
       4,
+      timeSlots,
     );
-  }, [open, priority, initialBooking?.id, roomId, day, startStr, endStr, attendees, requiredEquipment, rooms, allBookings]);
+  }, [open, priority, initialBooking?.id, roomId, day, startStr, endStr, attendees, requiredEquipment, rooms, allBookings, timeSlots]);
+
+  const setResourceQty = (resourceId: string, quantity: number) => {
+    setResourceAllocs((prev) => {
+      const clean = prev.filter((a) => a.resourceId !== resourceId);
+      if (quantity > 0) clean.push({ resourceId, quantity });
+      return clean;
+    });
+  };
 
   const toggleEquip = (tag: string) => {
     setRequiredEquipment((prev) =>
@@ -163,6 +181,7 @@ export const BookingEditorModal: React.FC<BookingEditorModalProps> = ({
       locked: priority === 1,
       attendees: Math.max(1, attendees),
       requiredEquipment,
+      sharedResources: resourceAllocs.length > 0 ? resourceAllocs : undefined,
       recurrence,
       specificDate: recurrence === 'single_date' ? specificDate : undefined,
       exceptionDates: initialBooking?.exceptionDates,
@@ -367,7 +386,7 @@ export const BookingEditorModal: React.FC<BookingEditorModalProps> = ({
         <div className="space-y-1.5">
           <div className="text-xs font-semibold text-slate-700">시간대 (교시 빠른 선택)</div>
           <div className="flex flex-wrap gap-1.5">
-            {TIME_SLOT_PRESETS.map((preset) => (
+            {timeSlots.map((preset) => (
               <button
                 key={preset.id}
                 type="button"
@@ -474,6 +493,38 @@ export const BookingEditorModal: React.FC<BookingEditorModalProps> = ({
             })}
           </div>
         </fieldset>
+
+        {sharedResources.length > 0 && (
+          <fieldset className="space-y-1.5 rounded-xl border border-slate-200 bg-slate-50/70 p-3">
+            <legend className="px-1 text-xs font-semibold text-slate-700">
+              이동식 공유 기자재 대여 (동시 수량 초과 자동 감지)
+            </legend>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              {sharedResources.map((res) => {
+                const qty = resourceAllocs.find((a) => a.resourceId === res.id)?.quantity ?? 0;
+                return (
+                  <div
+                    key={res.id}
+                    className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
+                  >
+                    <span className="truncate font-medium text-slate-800">
+                      {res.name} <span className="text-slate-400">(총 {res.totalUnits})</span>
+                    </span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={res.totalUnits + 5}
+                      aria-label={`${res.name} 대여 수량`}
+                      value={qty}
+                      onChange={(e) => setResourceQty(res.id, Math.max(0, Number(e.target.value) || 0))}
+                      className="w-14 rounded border border-slate-300 px-1.5 py-0.5 text-center text-xs font-bold"
+                    />
+                  </div>
+                );
+              })}
+            </div>
+          </fieldset>
+        )}
 
         {liveCompat && !liveCompat.compatible && (
           <div className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950 space-y-1">

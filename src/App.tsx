@@ -1,25 +1,35 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Archive,
   BarChart3,
+  Boxes,
   Building2,
+  CalendarOff,
   CheckCircle2,
+  ChevronDown,
+  Clock,
   CloudRain,
+  Command,
   Download,
   FileSpreadsheet,
+  History,
   Inbox,
   KeyRound,
   Lock,
   MessageSquarePlus,
   Plus,
+  Redo2,
   RotateCcw,
   School,
+  SlidersHorizontal,
   Sparkles,
   Undo2,
+  Wrench,
   Zap,
 } from 'lucide-react';
 import {
+  BELL_SCHEDULE_PRESETS,
   BookingItem,
   DAY_LABELS,
   DayOfWeek,
@@ -28,6 +38,10 @@ import {
 import { useRoomSchedule } from './hooks/useRoomSchedule';
 import { exportBookingsToCsv } from './services/export/roomCsvService';
 import { downloadTextFile } from './services/export/roomIcsExporter';
+import {
+  DecodedQrRoomSnapshot,
+  decodeRoomQrPayload,
+} from './services/export/qrPayloadCodec';
 import {
   BoardViewMode,
   WeeklyRoomGridBoard,
@@ -43,6 +57,12 @@ import { WeatherFallbackModal } from './components/WeatherFallbackModal';
 import { CsvMappingModal } from './components/CsvMappingModal';
 import { RequestPortalModal } from './components/RequestPortalModal';
 import { ReadOnlyRoomView } from './components/ReadOnlyRoomView';
+import { BellScheduleModal } from './components/BellScheduleModal';
+import { SharedResourceModal } from './components/SharedResourceModal';
+import { BlockoutManagerModal } from './components/BlockoutManagerModal';
+import { SemesterArchiveModal } from './components/SemesterArchiveModal';
+import { CommandPaletteModal } from './components/CommandPaletteModal';
+import { AuditLogModal } from './components/AuditLogModal';
 
 export function App() {
   const schedule = useRoomSchedule();
@@ -55,12 +75,17 @@ export function App() {
     }
     return null;
   });
+  const [qrDecodedSnapshot, setQrDecodedSnapshot] = useState<DecodedQrRoomSnapshot | null>(null);
 
   const [selectedRoomId, setSelectedRoomId] = useState<string>(
     schedule.rooms[0]?.id ?? 'ai-lab',
   );
   const [viewMode, setViewMode] = useState<BoardViewMode>('room-week');
   const [selectedDay, setSelectedDay] = useState<DayOfWeek>('wed');
+
+  // 슬림 헤더 드롭다운 메뉴 상태
+  const [openMenu, setOpenMenu] = useState<'tools' | 'io' | null>(null);
+  const menuContainerRef = useRef<HTMLDivElement>(null);
 
   const [roomMasterOpen, setRoomMasterOpen] = useState(false);
   const [apiKeyOpen, setApiKeyOpen] = useState(false);
@@ -71,6 +96,12 @@ export function App() {
   const [weatherOpen, setWeatherOpen] = useState(false);
   const [csvMappingOpen, setCsvMappingOpen] = useState(false);
   const [portalOpen, setPortalOpen] = useState(false);
+  const [bellModalOpen, setBellModalOpen] = useState(false);
+  const [resourceModalOpen, setResourceModalOpen] = useState(false);
+  const [blockoutModalOpen, setBlockoutModalOpen] = useState(false);
+  const [semesterModalOpen, setSemesterModalOpen] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [auditOpen, setAuditOpen] = useState(false);
   const [showWarningsList, setShowWarningsList] = useState(false);
 
   const [bookingEditorOpen, setBookingEditorOpen] = useState(false);
@@ -82,21 +113,83 @@ export function App() {
     endMin: number;
   } | null>(null);
 
+  // URL 해시(#d=...) 무서버 압축 QR 페이로드 자동 복원
   useEffect(() => {
-    const onPop = () => {
-      const params = new URLSearchParams(window.location.search);
-      if (params.get('view') === 'readonly') {
-        setReadOnlyRoomId(params.get('room') || 'ai-lab');
+    const parseHash = () => {
+      if (typeof window === 'undefined') return;
+      const hash = window.location.hash;
+      if (hash && hash.includes('d=')) {
+        void decodeRoomQrPayload(hash).then((decoded) => {
+          if (decoded) {
+            setQrDecodedSnapshot(decoded);
+            setReadOnlyRoomId(decoded.room.id);
+          }
+        });
       } else {
-        setReadOnlyRoomId(null);
+        setQrDecodedSnapshot(null);
       }
     };
-    window.addEventListener('popstate', onPop);
-    return () => window.removeEventListener('popstate', onPop);
+    parseHash();
+    window.addEventListener('hashchange', parseHash);
+    return () => window.removeEventListener('hashchange', parseHash);
   }, []);
 
-  // QR 스캔 전용 읽기 모드 (?view=readonly&room=...)
+  // 전역 단축키: Cmd/Ctrl+K (커맨드 팔레트), Cmd/Ctrl+Z (Undo), Cmd/Ctrl+Shift+Z (Redo)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const mod = e.metaKey || e.ctrlKey;
+      if (!mod) return;
+      const key = e.key.toLowerCase();
+      if (key === 'k') {
+        e.preventDefault();
+        setPaletteOpen((v) => !v);
+      } else if (key === 'z' && !e.shiftKey) {
+        const tag = (e.target as HTMLElement)?.tagName;
+        if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+        e.preventDefault();
+        schedule.undo();
+      } else if ((key === 'z' && e.shiftKey) || key === 'y') {
+        const tag = (e.target as HTMLElement)?.tagName;
+        if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+        e.preventDefault();
+        schedule.redo();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [schedule]);
+
+  // 드롭다운 외부 클릭 닫기
+  useEffect(() => {
+    if (!openMenu) return;
+    const onClick = (e: MouseEvent) => {
+      if (!menuContainerRef.current?.contains(e.target as Node)) {
+        setOpenMenu(null);
+      }
+    };
+    document.addEventListener('mousedown', onClick);
+    return () => document.removeEventListener('mousedown', onClick);
+  }, [openMenu]);
+
+  // QR 스캔 전용 읽기 모드 (?view=readonly&room=... 또는 #d=...)
   if (readOnlyRoomId) {
+    if (qrDecodedSnapshot) {
+      return (
+        <ReadOnlyRoomView
+          room={qrDecodedSnapshot.room}
+          rooms={[qrDecodedSnapshot.room]}
+          bookings={qrDecodedSnapshot.bookings}
+          semesterMeta={qrDecodedSnapshot.semesterMeta}
+          isServerlessQrSnapshot
+          onChangeRoom={() => {}}
+          onExitReadOnly={() => {
+            setQrDecodedSnapshot(null);
+            setReadOnlyRoomId(null);
+            window.history.replaceState({}, '', window.location.pathname);
+          }}
+        />
+      );
+    }
     const targetRoom =
       schedule.rooms.find((r) => r.id === readOnlyRoomId) ?? schedule.rooms[0];
     if (targetRoom) {
@@ -110,8 +203,7 @@ export function App() {
           onExitReadOnly={() => {
             setReadOnlyRoomId(null);
             if (window.location.search.includes('view=readonly')) {
-              const cleanUrl = `${window.location.pathname}`;
-              window.history.replaceState({}, '', cleanUrl);
+              window.history.replaceState({}, '', window.location.pathname);
             }
           }}
         />
@@ -123,6 +215,11 @@ export function App() {
     (b) => b.priority === 1 || b.locked,
   ).length;
   const roomMap = new Map(schedule.rooms.map((r) => [r.id, r]));
+
+  const currentLevelLabel =
+    schedule.semesterMeta.schoolLevel && schedule.semesterMeta.schoolLevel !== 'custom'
+      ? BELL_SCHEDULE_PRESETS[schedule.semesterMeta.schoolLevel].name.split(' ')[0]
+      : '커스텀 시정';
 
   const handleOpenAutoResolve = async () => {
     setDrawerOpen(true);
@@ -141,44 +238,94 @@ export function App() {
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900">
-      {/* 상단 고정 헤더 */}
+      {/* 슬림 1줄 상단 고정 헤더 */}
       <header className="sticky top-0 z-20 border-b border-slate-200 bg-white/95 backdrop-blur">
-        <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-2.5 px-4 py-3 sm:px-6">
+        <div
+          ref={menuContainerRef}
+          className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-2.5 px-4 py-2.5 sm:px-6"
+        >
+          {/* 좌측 브랜드 + 학기/시정표 퀵 배지 */}
           <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-slate-900 text-white shadow-xs">
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-slate-900 text-white shadow-xs">
               <School className="h-5 w-5 text-indigo-300" />
             </div>
             <div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
                 <h1 className="text-base font-extrabold tracking-tight text-slate-900">
                   RoomSync
                 </h1>
-                <span className="rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-bold text-slate-700">
+                <button
+                  type="button"
+                  onClick={() => setSemesterModalOpen(true)}
+                  className="rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-bold text-slate-700 hover:bg-indigo-100 hover:text-indigo-800 transition-colors"
+                  title="다학기 전환·복제 및 스냅샷 관리"
+                >
                   {schedule.semesterMeta.schoolName} · {schedule.semesterMeta.semesterLabel}
-                </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setBellModalOpen(true)}
+                  className="inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50/70 px-2 py-0.5 text-[11px] font-bold text-indigo-800 hover:bg-indigo-100 transition-colors"
+                  title="학교급별 시정표(초40·중45·고50·단축35분) 변경"
+                >
+                  <Clock className="h-3 w-3" />
+                  {currentLevelLabel}
+                </button>
               </div>
-              <p className="text-xs text-slate-500">
+              <p className="text-[11px] text-slate-500">
                 특별실·강당·운동장 4계층 우선순위 무충돌 대관 스케줄러
               </p>
             </div>
           </div>
 
+          {/* 우측 슬림 3그룹 명령 바 */}
           <div className="flex flex-wrap items-center gap-1.5">
-            {schedule.canUndo && (
-              <button
-                type="button"
-                onClick={schedule.undo}
-                className="inline-flex items-center gap-1 rounded-xl border border-slate-300 bg-white px-2.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-              >
-                <Undo2 className="h-3.5 w-3.5" />
-                되돌리기
-              </button>
+            {/* 빠른 검색 팔레트 Cmd+K */}
+            <button
+              type="button"
+              onClick={() => setPaletteOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-100"
+              title="빠른 검색·실행 팔레트 (Cmd/Ctrl + K)"
+            >
+              <Command className="h-3.5 w-3.5 text-slate-400" />
+              <span className="hidden sm:inline">빠른 실행</span>
+              <kbd className="rounded bg-white px-1 py-0.2 font-mono text-[10px] text-slate-500 border border-slate-200">
+                ⌘K
+              </kbd>
+            </button>
+
+            {/* Undo / Redo */}
+            {(schedule.canUndo || schedule.canRedo) && (
+              <div className="inline-flex items-center rounded-xl border border-slate-300 bg-white overflow-hidden">
+                <button
+                  type="button"
+                  disabled={!schedule.canUndo}
+                  onClick={schedule.undo}
+                  title="되돌리기 (⌘Z)"
+                  aria-label="되돌리기"
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-35 border-r border-slate-200"
+                >
+                  <Undo2 className="h-3.5 w-3.5" />
+                  <span className="hidden md:inline">되돌리기</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={!schedule.canRedo}
+                  onClick={schedule.redo}
+                  title="다시 실행 (⌘⇧Z)"
+                  aria-label="다시 실행"
+                  className="inline-flex items-center px-2 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-35"
+                >
+                  <Redo2 className="h-3.5 w-3.5" />
+                </button>
+              </div>
             )}
 
+            {/* 신청·승인함 */}
             <button
               type="button"
               onClick={() => setPortalOpen(true)}
-              className="relative inline-flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50/70 px-3 py-2 text-xs font-bold text-indigo-900 hover:bg-indigo-100"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50/70 px-3 py-1.5 text-xs font-bold text-indigo-900 hover:bg-indigo-100"
             >
               <Inbox className="h-3.5 w-3.5 text-indigo-600" />
               신청·승인함
@@ -189,34 +336,7 @@ export function App() {
               )}
             </button>
 
-            <button
-              type="button"
-              onClick={() => setWeatherOpen(true)}
-              className="inline-flex items-center gap-1 rounded-xl border border-sky-200 bg-sky-50/70 px-2.5 py-2 text-xs font-semibold text-sky-900 hover:bg-sky-100"
-              title="우천·미세먼지 시 운동장 일정을 강당/다목적실로 일괄 전환"
-            >
-              <CloudRain className="h-3.5 w-3.5 text-sky-600" />
-              우천 전환
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setAnalyticsOpen(true)}
-              className="inline-flex items-center gap-1 rounded-xl border border-slate-300 bg-white px-2.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-            >
-              <BarChart3 className="h-3.5 w-3.5 text-teal-600" />
-              가동률 분석
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setNlModalOpen(true)}
-              className="inline-flex items-center gap-1 rounded-xl border border-slate-300 bg-white px-2.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-            >
-              <MessageSquarePlus className="h-3.5 w-3.5 text-indigo-600" />
-              자연어 파싱
-            </button>
-
+            {/* 일정 등록 */}
             <button
               type="button"
               onClick={() => {
@@ -224,59 +344,178 @@ export function App() {
                 setPresetSlot({
                   roomId: selectedRoomId,
                   day: selectedDay,
-                  startMin: 880,
-                  endMin: 930,
+                  startMin: schedule.timeSlots[5]?.startMin ?? 880,
+                  endMin: schedule.timeSlots[5]?.endMin ?? 930,
                 });
                 setBookingEditorOpen(true);
               }}
-              className="inline-flex items-center gap-1 rounded-xl border border-slate-300 bg-white px-2.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              className="inline-flex items-center gap-1 rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
             >
               <Plus className="h-3.5 w-3.5" />
               일정 등록
             </button>
 
-            <button
-              type="button"
-              onClick={() => setRoomMasterOpen(true)}
-              className="inline-flex items-center gap-1 rounded-xl border border-slate-300 bg-white px-2.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-            >
-              <Building2 className="h-3.5 w-3.5 text-slate-600" />
-              공간 마스터
-            </button>
+            {/* 그룹 드롭다운 1: 운영 도구 */}
+            <div className="relative">
+              <button
+                type="button"
+                aria-expanded={openMenu === 'tools'}
+                onClick={() => setOpenMenu((m) => (m === 'tools' ? null : 'tools'))}
+                className="inline-flex items-center gap-1 rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                <SlidersHorizontal className="h-3.5 w-3.5 text-indigo-600" />
+                운영 도구
+                <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
+              </button>
 
-            <div className="inline-flex items-center rounded-xl border border-slate-300 bg-white overflow-hidden">
-              <button
-                type="button"
-                onClick={() => setCsvMappingOpen(true)}
-                className="inline-flex items-center gap-1 px-2.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 border-r border-slate-200"
-                title="컴시간/나이스/구글시트 CSV 컬럼 매핑 마법사"
-              >
-                <FileSpreadsheet className="h-3.5 w-3.5 text-emerald-600" />
-                CSV 매핑
-              </button>
-              <button
-                type="button"
-                onClick={handleCsvDownload}
-                className="inline-flex items-center gap-1 px-2 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-                title="현재 일정 CSV 다운로드"
-              >
-                <Download className="h-3.5 w-3.5" />
-              </button>
+              {openMenu === 'tools' && (
+                <div className="absolute right-0 mt-1.5 w-64 rounded-2xl border border-slate-200 bg-white p-1.5 shadow-xl z-40">
+                  {[
+                    {
+                      label: '학교급별 시정표(종소리)',
+                      desc: '초40 · 중45 · 고50 · 단축35분',
+                      icon: <Clock className="h-4 w-4 text-indigo-600" />,
+                      onClick: () => setBellModalOpen(true),
+                    },
+                    {
+                      label: '우천·미세먼지 실내 전환',
+                      desc: '운동장 → 강당/다목적실 시뮬레이터',
+                      icon: <CloudRain className="h-4 w-4 text-sky-600" />,
+                      onClick: () => setWeatherOpen(true),
+                    },
+                    {
+                      label: '이동식 공유 기자재 관리',
+                      desc: `크롬북 카트 등 ${schedule.sharedResources.length}종 재고 풀`,
+                      icon: <Boxes className="h-4 w-4 text-amber-600" />,
+                      onClick: () => setResourceModalOpen(true),
+                    },
+                    {
+                      label: '학사 블랙아웃 · 시설 공사',
+                      desc: `시험·공휴일·공사 통제 (${schedule.blockouts.length}건)`,
+                      icon: <CalendarOff className="h-4 w-4 text-rose-600" />,
+                      onClick: () => setBlockoutModalOpen(true),
+                    },
+                    {
+                      label: '특별실 가동률·병목 분석',
+                      desc: '혼잡도 히트맵 및 부서 점유율',
+                      icon: <BarChart3 className="h-4 w-4 text-teal-600" />,
+                      onClick: () => setAnalyticsOpen(true),
+                    },
+                    {
+                      label: '특별실·공용공간 마스터',
+                      desc: `공간 ${schedule.rooms.length}개 정원·장비·수칙 편집`,
+                      icon: <Building2 className="h-4 w-4 text-slate-600" />,
+                      onClick: () => setRoomMasterOpen(true),
+                    },
+                    {
+                      label: '다학기 아카이브 · 스냅샷',
+                      desc: `학기 ${schedule.semesters.length}개 · 스냅샷 ${schedule.snapshots.length}건`,
+                      icon: <Archive className="h-4 w-4 text-indigo-600" />,
+                      onClick: () => setSemesterModalOpen(true),
+                    },
+                    {
+                      label: '변경 이력 감사 로그',
+                      desc: `기록 ${schedule.auditLogs.length}건 타임라인 조회`,
+                      icon: <History className="h-4 w-4 text-slate-600" />,
+                      onClick: () => setAuditOpen(true),
+                    },
+                  ].map((item) => (
+                    <button
+                      key={item.label}
+                      type="button"
+                      onClick={() => {
+                        setOpenMenu(null);
+                        item.onClick();
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left hover:bg-slate-100 transition-colors"
+                    >
+                      <span className="shrink-0">{item.icon}</span>
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold text-slate-900">{item.label}</div>
+                        <div className="text-[10px] text-slate-500">{item.desc}</div>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
 
+            {/* 그룹 드롭다운 2: 입력 · 출력 */}
+            <div className="relative">
+              <button
+                type="button"
+                aria-expanded={openMenu === 'io'}
+                onClick={() => setOpenMenu((m) => (m === 'io' ? null : 'io'))}
+                className="inline-flex items-center gap-1 rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                <FileSpreadsheet className="h-3.5 w-3.5 text-emerald-600" />
+                입력·엑셀
+                <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
+              </button>
+
+              {openMenu === 'io' && (
+                <div className="absolute right-0 mt-1.5 w-60 rounded-2xl border border-slate-200 bg-white p-1.5 shadow-xl z-40">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOpenMenu(null);
+                      setCsvMappingOpen(true);
+                    }}
+                    className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left hover:bg-slate-100"
+                  >
+                    <FileSpreadsheet className="h-4 w-4 text-emerald-600 shrink-0" />
+                    <div>
+                      <div className="text-xs font-bold text-slate-900">Excel(.xlsx) · CSV 매핑</div>
+                      <div className="text-[10px] text-slate-500">컴시간/나이스 업로드 & 멀티시트 출력</div>
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOpenMenu(null);
+                      setNlModalOpen(true);
+                    }}
+                    className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left hover:bg-slate-100"
+                  >
+                    <MessageSquarePlus className="h-4 w-4 text-indigo-600 shrink-0" />
+                    <div>
+                      <div className="text-xs font-bold text-slate-900">자연어 대관 신청 파싱</div>
+                      <div className="text-[10px] text-slate-500">메신저 텍스트 → 일정 자동 추출</div>
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOpenMenu(null);
+                      handleCsvDownload();
+                    }}
+                    className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left hover:bg-slate-100"
+                  >
+                    <Download className="h-4 w-4 text-slate-600 shrink-0" />
+                    <div>
+                      <div className="text-xs font-bold text-slate-900">전체 일정 CSV 내려받기</div>
+                      <div className="text-[10px] text-slate-500">UTF-8 BOM 호환 표준 CSV</div>
+                    </div>
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* 핵심 출력 CTA */}
             <button
               type="button"
               onClick={() => setDoorSignOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-900 bg-slate-900 px-3 py-2 text-xs font-semibold text-white hover:bg-slate-800"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-900 bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800"
             >
               <Archive className="h-3.5 w-3.5 text-amber-300" />
-              문 앞 시간표 .hwpx / .ics
+              문 앞 시간표 .hwpx
             </button>
 
+            {/* Gemini BYOK API 키 */}
             <button
               type="button"
               onClick={() => setApiKeyOpen(true)}
-              className={`inline-flex items-center gap-1 rounded-xl border px-2.5 py-2 text-xs font-semibold transition-colors ${
+              className={`inline-flex items-center gap-1 rounded-xl border px-2.5 py-1.5 text-xs font-semibold transition-colors ${
                 schedule.apiKey
                   ? 'border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
                   : 'border-slate-300 bg-slate-100 text-slate-700 hover:bg-slate-200'
@@ -284,7 +523,7 @@ export function App() {
               title="Google AI Studio BYOK API 키 설정"
             >
               <KeyRound className="h-3.5 w-3.5" />
-              {schedule.apiKey ? 'Gemini 연결됨' : '오프라인'}
+              {schedule.apiKey ? 'Gemini' : '오프라인'}
             </button>
           </div>
         </div>
@@ -292,6 +531,41 @@ export function App() {
 
       {/* 메인 콘텐츠 */}
       <main className="mx-auto max-w-[1440px] px-4 py-5 sm:px-6 space-y-5">
+        {/* 학사 블랙아웃 활성 주차 안내 배너 */}
+        {schedule.blockoutEval.activeBlockouts.length > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-indigo-200 bg-indigo-50/80 px-4 py-3 text-xs text-indigo-950">
+            <div className="flex flex-wrap items-center gap-2">
+              <CalendarOff className="h-4 w-4 text-indigo-600 shrink-0" />
+              <span className="font-bold">선택 주차 학사 통제 적용 중:</span>
+              {schedule.blockoutEval.activeBlockouts.map((b) => (
+                <span
+                  key={b.id}
+                  className="rounded-full bg-white border border-indigo-200 px-2.5 py-0.5 font-semibold text-indigo-900"
+                >
+                  {b.title} ({b.startDate.slice(5)}~{b.endDate.slice(5)})
+                </span>
+              ))}
+              {schedule.blockoutEval.suppressedBookings.length > 0 && (
+                <span className="font-semibold text-indigo-700">
+                  · 시험/공휴일 보류 {schedule.blockoutEval.suppressedBookings.length}건
+                </span>
+              )}
+            </div>
+            {schedule.blockoutEval.maintenanceRoomIds.length > 0 && (
+              <button
+                type="button"
+                onClick={() =>
+                  schedule.applyMaintenanceRelocation(schedule.blockoutEval.maintenanceRoomIds)
+                }
+                className="inline-flex items-center gap-1 rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-rose-700"
+              >
+                <Wrench className="h-3.5 w-3.5" />
+                공사 공간 일정 대체 재배정
+              </button>
+            )}
+          </div>
+        )}
+
         {/* KPI & 충돌 상태 요약 대시보드 */}
         <section aria-label="대관 현황 및 충돌 상태" className="grid grid-cols-1 gap-4 lg:grid-cols-[1fr_auto]">
           {schedule.conflictStats.total > 0 ? (
@@ -322,13 +596,24 @@ export function App() {
                             장비 미충족 {schedule.conflictStats.equipmentMissing}건
                           </span>
                         )}
+                        {schedule.conflictStats.resourceShortage > 0 && (
+                          <span className="rounded-full bg-rose-200 px-2 py-0.5 text-rose-900">
+                            공유기자재 부족 {schedule.conflictStats.resourceShortage}건
+                          </span>
+                        )}
+                        {schedule.conflictStats.roomMaintenance > 0 && (
+                          <span className="rounded-full bg-red-200 px-2 py-0.5 text-red-900">
+                            시설 공사 {schedule.conflictStats.roomMaintenance}건
+                          </span>
+                        )}
                         {schedule.conflictStats.warningsTotal > 0 && (
                           <button
                             type="button"
                             onClick={() => setShowWarningsList((v) => !v)}
                             className="rounded-full border border-amber-300 bg-amber-50 px-2 py-0.5 text-amber-900 hover:bg-amber-100"
                           >
-                            운영 경고(버퍼·소음) {schedule.conflictStats.warningsTotal}건 {showWarningsList ? '▲' : '▼'}
+                            운영 경고(버퍼·소음·교사) {schedule.conflictStats.warningsTotal}건{' '}
+                            {showWarningsList ? '▲' : '▼'}
                           </button>
                         )}
                       </div>
@@ -357,7 +642,7 @@ export function App() {
                       key={conflict.id}
                       type="button"
                       onClick={() => {
-                        setSelectedRoomId(conflict.roomId);
+                        if (conflict.roomId) setSelectedRoomId(conflict.roomId);
                         setSelectedDay(conflict.day);
                       }}
                       className="inline-flex items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50/70 px-2.5 py-1 text-xs font-medium text-rose-900 hover:bg-rose-100 transition-colors text-left"
@@ -376,7 +661,7 @@ export function App() {
               {showWarningsList && schedule.warnings.length > 0 && (
                 <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-2.5 space-y-1 text-xs text-amber-950">
                   <div className="font-bold text-amber-900">
-                    운영 권고 경고 (전환 버퍼 미확보 · 인접 정숙 공간 소음 간섭)
+                    운영 권고 경고 (전환 버퍼 · 인접 정숙실 소음 · 동일 교사 이중배정)
                   </div>
                   {schedule.warnings.map((w) => (
                     <div key={w.id}>• {w.summary}</div>
@@ -395,11 +680,15 @@ export function App() {
                     전체 {schedule.rooms.length}개 특별실 · {schedule.visibleBookings.length}건 일정 충돌 0건 달성
                   </h2>
                   <p className="text-xs text-emerald-800">
-                    시간 중복, 정원 초과, 필수 장비 미충족이 모두 해소되었으며 P1 정규수업 {p1Count}건이 100% 보호되었습니다.
+                    공간·정원·장비·공유기자재 충돌이 모두 해소되었으며 P1 정규수업 {p1Count}건이 100% 보호되었습니다.
                     {schedule.conflictStats.warningsTotal > 0 && (
-                      <span className="ml-2 font-semibold text-amber-800">
-                        (참고: 운영 경고 {schedule.conflictStats.warningsTotal}건)
-                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setShowWarningsList((v) => !v)}
+                        className="ml-2 font-semibold text-amber-800 underline"
+                      >
+                        운영 경고 {schedule.conflictStats.warningsTotal}건 보기
+                      </button>
                     )}
                   </p>
                 </div>
@@ -455,7 +744,7 @@ export function App() {
                 <Sparkles className="h-3 w-3 text-indigo-500" />
                 {schedule.apiKey ? 'Gemini 3.5 Flash-Lite' : '오프라인 폴백 솔버'}
               </span>
-              <span>{schedule.syncStatus.mode === 'firebase' ? 'Firestore 동기화' : 'IndexedDB 저장'}</span>
+              <span>무서버 PWA · IndexedDB</span>
             </div>
           </div>
         </section>
@@ -467,6 +756,7 @@ export function App() {
           conflicts={schedule.conflicts}
           conflictsByBookingId={schedule.conflictsByBookingId}
           semesterMeta={schedule.semesterMeta}
+          timeSlots={schedule.timeSlots}
           activeWeekMonday={schedule.activeWeekMonday}
           onChangeActiveWeek={schedule.setActiveWeekMonday}
           selectedRoomId={selectedRoomId}
@@ -508,7 +798,7 @@ export function App() {
         </div>
       )}
 
-      {/* 모달 & 드로어 */}
+      {/* 전체 모달 & 드로어 */}
       <RoomMasterModal
         open={roomMasterOpen}
         onClose={() => setRoomMasterOpen(false)}
@@ -521,6 +811,8 @@ export function App() {
         onClose={() => setBookingEditorOpen(false)}
         rooms={schedule.rooms}
         allBookings={schedule.bookings}
+        timeSlots={schedule.timeSlots}
+        sharedResources={schedule.sharedResources}
         initialBooking={editingBooking}
         presetSlot={presetSlot}
         onSave={schedule.upsertBooking}
@@ -580,7 +872,12 @@ export function App() {
         open={csvMappingOpen}
         onClose={() => setCsvMappingOpen(false)}
         rooms={schedule.rooms}
+        bookings={schedule.bookings}
+        semesterMeta={schedule.semesterMeta}
+        timeSlots={schedule.timeSlots}
+        sharedResources={schedule.sharedResources}
         onImport={schedule.replaceBookingsFromImport}
+        onNotify={schedule.notify}
       />
 
       <RequestPortalModal
@@ -590,14 +887,94 @@ export function App() {
         bookings={schedule.bookings}
         requests={schedule.requests}
         semesterMeta={schedule.semesterMeta}
-        firebaseConfig={schedule.firebaseConfig}
-        syncStatus={schedule.syncStatus}
+        timeSlots={schedule.timeSlots}
         onSubmitRequest={schedule.submitRequest}
         onApproveRequest={schedule.approveRequest}
         onRejectRequest={schedule.rejectRequest}
-        onSaveFirebaseConfig={schedule.saveFirebaseConfig}
         onRestoreWorkspace={schedule.restoreWorkspace}
         onOpenReadOnlyRoom={(rId) => setReadOnlyRoomId(rId)}
+        onNotify={schedule.notify}
+      />
+
+      <BellScheduleModal
+        open={bellModalOpen}
+        onClose={() => setBellModalOpen(false)}
+        currentLevel={schedule.semesterMeta.schoolLevel ?? 'high'}
+        currentSlots={schedule.timeSlots}
+        onApply={schedule.updateBellSchedule}
+      />
+
+      <SharedResourceModal
+        open={resourceModalOpen}
+        onClose={() => setResourceModalOpen(false)}
+        resources={schedule.sharedResources}
+        bookings={schedule.bookings}
+        timeSlots={schedule.timeSlots}
+        onSave={schedule.saveSharedResources}
+      />
+
+      <BlockoutManagerModal
+        open={blockoutModalOpen}
+        onClose={() => setBlockoutModalOpen(false)}
+        rooms={schedule.rooms}
+        blockouts={schedule.blockouts}
+        onSave={schedule.saveBlockouts}
+        onRelocateMaintenance={schedule.applyMaintenanceRelocation}
+        onJumpToWeek={(mon) => schedule.setActiveWeekMonday(mon)}
+      />
+
+      <SemesterArchiveModal
+        open={semesterModalOpen}
+        onClose={() => setSemesterModalOpen(false)}
+        semesters={schedule.semesters}
+        activeSemesterId={schedule.activeSemesterId}
+        currentBookingCount={schedule.bookings.length}
+        snapshots={schedule.snapshots}
+        onSwitchSemester={schedule.switchSemester}
+        onCreateSemester={schedule.createNewSemester}
+        onDeleteSemester={schedule.deleteSemester}
+        onSaveSnapshot={schedule.saveNamedSnapshot}
+        onRestoreSnapshot={schedule.restoreNamedSnapshot}
+        onDeleteSnapshot={schedule.deleteNamedSnapshot}
+      />
+
+      <CommandPaletteModal
+        open={paletteOpen}
+        onClose={() => setPaletteOpen(false)}
+        rooms={schedule.rooms}
+        bookings={schedule.visibleBookings}
+        onSelectRoom={(rId) => {
+          setSelectedRoomId(rId);
+          setViewMode('room-week');
+        }}
+        onEditBooking={(bk) => {
+          setEditingBooking(bk);
+          setPresetSlot(null);
+          setBookingEditorOpen(true);
+        }}
+        actions={{
+          openAutoResolve: () => void handleOpenAutoResolve(),
+          openWeather: () => setWeatherOpen(true),
+          openAnalytics: () => setAnalyticsOpen(true),
+          openBellSchedule: () => setBellModalOpen(true),
+          openSharedResources: () => setResourceModalOpen(true),
+          openBlockouts: () => setBlockoutModalOpen(true),
+          openSemesters: () => setSemesterModalOpen(true),
+          openAuditLog: () => setAuditOpen(true),
+          openPortal: () => setPortalOpen(true),
+          openCsvExcel: () => setCsvMappingOpen(true),
+          openDoorSign: () => setDoorSignOpen(true),
+          openNlParse: () => setNlModalOpen(true),
+          switchTeacherView: () => setViewMode('teacher-week'),
+        }}
+      />
+
+      <AuditLogModal
+        open={auditOpen}
+        onClose={() => setAuditOpen(false)}
+        logs={schedule.auditLogs}
+        semesterMeta={schedule.semesterMeta}
+        onClear={schedule.clearAuditLogs}
         onNotify={schedule.notify}
       />
 

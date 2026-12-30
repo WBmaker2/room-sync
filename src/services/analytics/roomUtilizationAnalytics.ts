@@ -7,6 +7,7 @@ import {
   PriorityLevel,
   RoomSpec,
   TIME_SLOT_PRESETS,
+  TimeSlotPreset,
 } from '../../types/roomSync';
 import { intervalsOverlap } from '../scheduler/roomConflictDetector';
 
@@ -53,15 +54,16 @@ export interface UtilizationAnalyticsReport {
 export function computeUtilizationAnalytics(
   rooms: RoomSpec[],
   bookings: BookingItem[],
+  timeSlots: TimeSlotPreset[] = TIME_SLOT_PRESETS,
 ): UtilizationAnalyticsReport {
-  const totalSlotsPerRoom = DAY_ORDER.length * TIME_SLOT_PRESETS.length; // 6일 * 10교시 = 60슬롯
+  const totalSlotsPerRoom = DAY_ORDER.length * timeSlots.length;
 
   const roomRows: RoomUtilizationRow[] = rooms.map((room) => {
     const roomBookings = bookings.filter((b) => b.roomId === room.id);
     let occupiedSlotCount = 0;
 
     for (const day of DAY_ORDER) {
-      for (const slot of TIME_SLOT_PRESETS) {
+      for (const slot of timeSlots) {
         const busy = roomBookings.some(
           (b) => b.day === day && intervalsOverlap(b.startMin, b.endMin, slot.startMin, slot.endMin),
         );
@@ -100,7 +102,7 @@ export function computeUtilizationAnalytics(
 
   // 요일 x 교시 전체 공간 혼잡도 히트맵
   const heatmap: SlotHeatmapCell[] = [];
-  for (const slot of TIME_SLOT_PRESETS) {
+  for (const slot of timeSlots) {
     for (const day of DAY_ORDER) {
       const activeRooms = new Set<string>();
       for (const b of bookings) {

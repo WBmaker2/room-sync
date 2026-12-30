@@ -17,9 +17,9 @@ import {
   PRIORITY_META,
   RoomSpec,
   SemesterMeta,
-  TIME_SLOT_PRESETS,
   WEEKDAY_ORDER,
   formatTimeRange,
+  getActiveTimeSlots,
 } from '../types/roomSync';
 import { intervalsOverlap } from '../services/scheduler/roomConflictDetector';
 import {
@@ -64,9 +64,11 @@ export const DoorSignPreviewModal: React.FC<DoorSignPreviewModalProps> = ({
   const [selectedRoomId, setSelectedRoomId] = useState(initialRoomId || rooms[0]?.id || '');
   const [includeQr, setIncludeQr] = useState(true);
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
+  const [qrTargetUrl, setQrTargetUrl] = useState<string>('');
   const [busyAction, setBusyAction] = useState<string | null>(null);
 
   const activeRoom = rooms.find((r) => r.id === selectedRoomId) ?? rooms[0];
+  const timeSlots = useMemo(() => getActiveTimeSlots(semesterMeta), [semesterMeta]);
 
   const roomBookings = useMemo(
     () => (activeRoom ? bookings.filter((b) => b.roomId === activeRoom.id) : []),
@@ -81,20 +83,27 @@ export const DoorSignPreviewModal: React.FC<DoorSignPreviewModalProps> = ({
   useEffect(() => {
     if (!open || !activeRoom || !includeQr) {
       setQrDataUrl('');
+      setQrTargetUrl('');
       return;
     }
     let mounted = true;
-    generateRoomQrDataUrl(activeRoom.id)
-      .then((url) => {
-        if (mounted) setQrDataUrl(url);
+    generateRoomQrDataUrl(activeRoom, { roomBookings, semesterMeta })
+      .then(({ dataUrl, targetUrl }) => {
+        if (mounted) {
+          setQrDataUrl(dataUrl);
+          setQrTargetUrl(targetUrl);
+        }
       })
       .catch(() => {
-        if (mounted) setQrDataUrl('');
+        if (mounted) {
+          setQrDataUrl('');
+          setQrTargetUrl('');
+        }
       });
     return () => {
       mounted = false;
     };
-  }, [open, activeRoom, includeQr]);
+  }, [open, activeRoom, includeQr, roomBookings, semesterMeta]);
 
   const hasSat = useMemo(() => roomBookings.some((b) => b.day === 'sat'), [roomBookings]);
   const activeDays: DayOfWeek[] = hasSat ? DAY_ORDER : WEEKDAY_ORDER;
@@ -218,8 +227,18 @@ export const DoorSignPreviewModal: React.FC<DoorSignPreviewModalProps> = ({
                   className="accent-indigo-600"
                 />
                 <QrCode className="h-3.5 w-3.5 text-indigo-600" />
-                실시간 조회 QR 삽입
+                무서버 실데이터 QR 삽입
               </label>
+              {includeQr && qrTargetUrl && (
+                <a
+                  href={qrTargetUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="text-xs font-semibold text-indigo-600 hover:underline"
+                >
+                  QR 링크 열기 ↗
+                </a>
+              )}
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
@@ -351,7 +370,7 @@ export const DoorSignPreviewModal: React.FC<DoorSignPreviewModalProps> = ({
                   </tr>
                 </thead>
                 <tbody>
-                  {TIME_SLOT_PRESETS.map((slot) => (
+                  {timeSlots.map((slot) => (
                     <tr key={slot.id}>
                       <th className="border border-slate-300 bg-slate-100 px-2 py-2 text-center font-semibold text-slate-800">
                         <div>{slot.shortLabel}</div>

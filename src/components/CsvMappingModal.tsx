@@ -1,42 +1,69 @@
 import React, { useMemo, useRef, useState } from 'react';
-import { CheckSquare, FileSpreadsheet, Upload } from 'lucide-react';
+import { CheckSquare, Download, FileSpreadsheet, Upload } from 'lucide-react';
 import {
   BookingItem,
   DAY_LABELS,
   PriorityLevel,
   RoomSpec,
+  SemesterMeta,
+  SharedResource,
+  TimeSlotPreset,
   formatTimeRange,
 } from '../types/roomSync';
 import {
   CsvColumnMapping,
+  ParsedCsvPreview,
   SAMPLE_COMCIGAN_CSV,
   inspectCsvForMapping,
   parseBookingsWithColumnMapping,
 } from '../services/export/roomCsvService';
+import {
+  ExcelWorkbookSheetData,
+  buildMultiSheetExcelWorkbook,
+  inspectExcelWorkbook,
+} from '../services/export/roomExcelService';
+import {
+  sanitizeFileName,
+  triggerBinaryDownload,
+} from '../services/export/roomSignHwpxBuilder';
 import { ModalDialog } from './ModalDialog';
 
 interface CsvMappingModalProps {
   open: boolean;
   onClose: () => void;
   rooms: RoomSpec[];
+  bookings: BookingItem[];
+  semesterMeta: SemesterMeta;
+  timeSlots: TimeSlotPreset[];
+  sharedResources: SharedResource[];
   onImport: (bookings: BookingItem[], mode: 'append' | 'replace') => void;
+  onNotify: (msg: string, tone?: 'info' | 'success' | 'warning' | 'error') => void;
 }
 
 const PRESET_BADGE: Record<string, string> = {
-  roomsync: 'RoomSync 표준 CSV 감지됨',
+  roomsync: 'RoomSync 표준 형식 감지됨',
   comcigan: '컴시간알리미(교시 기반) 형식 감지됨',
   neis: '나이스(NEIS) 시간표 형식 감지됨',
-  custom: '사용자 정의 / 구글 시트 CSV',
+  custom: '사용자 정의 / 엑셀 · 구글 시트',
 };
 
 export const CsvMappingModal: React.FC<CsvMappingModalProps> = ({
   open,
   onClose,
   rooms,
+  bookings,
+  semesterMeta,
+  timeSlots,
+  sharedResources,
   onImport,
+  onNotify,
 }) => {
   const fileRef = useRef<HTMLInputElement>(null);
   const [csvText, setCsvText] = useState('');
+  const [excelSheets, setExcelSheets] = useState<ExcelWorkbookSheetData[]>([]);
+  const [activeSheetIdx, setActiveSheetIdx] = useState(0);
+  const [sourceFileName, setSourceFileName] = useState('');
+
   const [mapping, setMapping] = useState<CsvColumnMapping>({
     room: '',
     day: '',
@@ -54,26 +81,74 @@ export const CsvMappingModal: React.FC<CsvMappingModalProps> = ({
   const [defaultPriority, setDefaultPriority] = useState<PriorityLevel>(1);
   const [importMode, setImportMode] = useState<'append' | 'replace'>('append');
 
-  const inspected = useMemo(() => {
+  const inspected: ParsedCsvPreview | null = useMemo(() => {
+    if (excelSheets.length > 0) {
+      return excelSheets[activeSheetIdx]?.preview ?? null;
+    }
     if (!csvText.trim()) return null;
     return inspectCsvForMapping(csvText);
-  }, [csvText]);
+  }, [excelSheets, activeSheetIdx, csvText]);
 
-  const loadCsvText = (text: string) => {
-    setCsvText(text);
-    const info = inspectCsvForMapping(text);
+  const applyPreviewMapping = (info: ParsedCsvPreview) => {
     setMapping(info.suggestedMapping);
     if (info.detectedPreset === 'comcigan' || info.detectedPreset === 'neis') {
       setDefaultPriority(1);
     }
   };
 
+  const loadCsvText = (text: string) => {
+    setExcelSheets([]);
+    setSourceFileName('');
+    setCsvText(text);
+    const info = inspectCsvForMapping(text);
+    applyPreviewMapping(info);
+  };
+
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const text = await file.text();
-    loadCsvText(text);
+    const lower = file.name.toLowerCase();
+    setSourceFileName(file.name);
+
+    if (lower.endsWith('.xlsx') || lower.endsWith('.xls')) {
+      const buf = await file.arrayBuffer();
+      const sheets = inspectExcelWorkbook(buf);
+      if (sheets.length > 0) {
+        setCsvText('');
+        setExcelSheets(sheets);
+        setActiveSheetIdx(0);
+        applyPreviewMapping(sheets[0].preview);
+        onNotify(`Excel 파일 '${file.name}' (${sheets.length}개 시트)을 불러왔습니다.`, 'success');
+      } else {
+        onNotify('엑셀 파일에서 읽을 수 있는 시트를 찾지 못했습니다.', 'error');
+      }
+    } else {
+      const text = await file.text();
+      loadCsvText(text);
+    }
     if (fileRef.current) fileRef.current.value = '';
+  };
+
+  const handleSelectSheet = (idx: number) => {
+    setActiveSheetIdx(idx);
+    const target = excelSheets[idx];
+    if (target) applyPreviewMapping(target.preview);
+  };
+
+  const handleExportExcelReport = () => {
+    const bytes = buildMultiSheetExcelWorkbook({
+      rooms,
+      bookings,
+      semesterMeta,
+      sharedResources,
+    });
+    const fileName = `${sanitizeFileName(semesterMeta.schoolName)}_${sanitizeFileName(semesterMeta.semesterLabel)}_통합대관보고서.xlsx`;
+    triggerBinaryDownload(
+      bytes,
+      fileName,
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    );
+    onNotify(`멀티시트 Excel 보고서('${fileName}')를 내려받았습니다.`, 'success');
   };
 
   const previewResult = useMemo(() => {
@@ -83,8 +158,9 @@ export const CsvMappingModal: React.FC<CsvMappingModalProps> = ({
       mapping,
       rooms,
       defaultPriority,
+      timeSlots,
     );
-  }, [inspected, mapping, rooms, defaultPriority]);
+  }, [inspected, mapping, rooms, defaultPriority, timeSlots]);
 
   const roomMap = new Map(rooms.map((r) => [r.id, r]));
 
@@ -96,6 +172,7 @@ export const CsvMappingModal: React.FC<CsvMappingModalProps> = ({
     if (!previewResult || previewResult.bookings.length === 0) return;
     onImport(previewResult.bookings, importMode);
     setCsvText('');
+    setExcelSheets([]);
     onClose();
   };
 
@@ -103,9 +180,19 @@ export const CsvMappingModal: React.FC<CsvMappingModalProps> = ({
     <ModalDialog
       open={open}
       onClose={onClose}
-      title="컴시간 · 나이스(NEIS) · 구글시트 CSV 컬럼 매핑 마법사"
-      subtitle="교시(1~7교시, 3~4교시 연강) 또는 시:분 형식의 CSV를 자동 인식해 시간표로 변환합니다."
+      title="Excel (.xlsx) · 컴시간 · 나이스(NEIS) CSV 입출력 마법사"
+      subtitle="엑셀(.xlsx) 또는 CSV 파일을 바로 올려 시트·컬럼을 매핑하고, 멀티시트 행정 보고용 엑셀을 내려받습니다."
       size="xl"
+      headerExtra={
+        <button
+          type="button"
+          onClick={handleExportExcelReport}
+          className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-800"
+        >
+          <Download className="h-3.5 w-3.5" />
+          통합 Excel (.xlsx) 다운로드
+        </button>
+      }
       footer={
         <>
           <button
@@ -132,7 +219,7 @@ export const CsvMappingModal: React.FC<CsvMappingModalProps> = ({
         <input
           ref={fileRef}
           type="file"
-          accept=".csv,text/csv"
+          accept=".xlsx,.xls,.csv,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
           onChange={handleFileChange}
           className="hidden"
           aria-hidden="true"
@@ -147,7 +234,7 @@ export const CsvMappingModal: React.FC<CsvMappingModalProps> = ({
               className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800"
             >
               <Upload className="h-3.5 w-3.5" />
-              CSV 파일 선택
+              Excel (.xlsx) / CSV 파일 선택
             </button>
             <button
               type="button"
@@ -188,20 +275,45 @@ export const CsvMappingModal: React.FC<CsvMappingModalProps> = ({
           </div>
         </div>
 
+        {/* Excel 멀티시트 선택 바 */}
+        {excelSheets.length > 0 && (
+          <div className="flex flex-wrap items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3.5 py-2.5 text-xs">
+            <span className="font-bold text-emerald-900">
+              불러온 엑셀: {sourceFileName} · 시트 선택:
+            </span>
+            {excelSheets.map((sh, idx) => (
+              <button
+                key={sh.sheetName}
+                type="button"
+                onClick={() => handleSelectSheet(idx)}
+                className={`rounded-lg px-2.5 py-1 text-xs font-bold ${
+                  activeSheetIdx === idx
+                    ? 'bg-emerald-700 text-white'
+                    : 'bg-white text-emerald-900 border border-emerald-200 hover:bg-emerald-100'
+                }`}
+              >
+                {sh.sheetName} ({sh.preview.rows.length}행)
+              </button>
+            ))}
+          </div>
+        )}
+
         {/* CSV 텍스트 직접 붙여넣기 */}
-        <div>
-          <label htmlFor="csv-raw-textarea" className="block text-xs font-semibold text-slate-700 mb-1">
-            CSV 원문 (파일을 선택하거나 엑셀/구글시트 내용을 CSV로 붙여넣으세요)
-          </label>
-          <textarea
-            id="csv-raw-textarea"
-            rows={4}
-            value={csvText}
-            onChange={(e) => loadCsvText(e.target.value)}
-            placeholder="특별실,요일,교시,과목명,학년반,교사명,학생수"
-            className="w-full rounded-xl border border-slate-300 bg-white p-3 font-mono text-xs"
-          />
-        </div>
+        {excelSheets.length === 0 && (
+          <div>
+            <label htmlFor="csv-raw-textarea" className="block text-xs font-semibold text-slate-700 mb-1">
+              CSV 원문 (또는 상단 버튼으로 .xlsx 엑셀 파일을 바로 업로드하세요)
+            </label>
+            <textarea
+              id="csv-raw-textarea"
+              rows={4}
+              value={csvText}
+              onChange={(e) => loadCsvText(e.target.value)}
+              placeholder="특별실,요일,교시,과목명,학년반,교사명,학생수"
+              className="w-full rounded-xl border border-slate-300 bg-white p-3 font-mono text-xs"
+            />
+          </div>
+        )}
 
         {/* 자동 감지된 컬럼 매핑 그리드 */}
         {inspected && inspected.headers.length > 0 && (

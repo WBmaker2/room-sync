@@ -129,7 +129,9 @@ function findBestPlacement(
   const timeWindows = buildCandidateTimeWindows(booking);
   let best: CandidatePlacement | null = null;
 
+  const blockedRooms = new Set(constraints?.blockedRoomIds ?? []);
   for (const room of rooms) {
+    if (blockedRooms.has(room.id)) continue;
     const compat = checkRoomCompatibility(booking, room);
     if (!compat.compatible) continue;
 

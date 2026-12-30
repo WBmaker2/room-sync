@@ -6,11 +6,13 @@ export default defineConfig({
   base: './',
   plugins: [react(), tailwindcss()],
   build: {
+    chunkSizeWarningLimit: 650,
     rollupOptions: {
       output: {
         manualChunks: {
           react: ['react', 'react-dom'],
           genai: ['@google/genai'],
+          excel: ['xlsx'],
           exportUtils: ['jszip', 'papaparse', 'idb', 'zod', 'qrcode'],
         },
       },

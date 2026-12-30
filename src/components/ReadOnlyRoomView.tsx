@@ -1,5 +1,5 @@
 import React from 'react';
-import { ArrowLeft, Building2, Clock, Users, Wrench } from 'lucide-react';
+import { ArrowLeft, Building2, Clock, QrCode, Users, Wrench } from 'lucide-react';
 import {
   BookingItem,
   DAY_LABELS,
@@ -7,9 +7,9 @@ import {
   PRIORITY_META,
   RoomSpec,
   SemesterMeta,
-  TIME_SLOT_PRESETS,
   WEEKDAY_ORDER,
   formatTimeRange,
+  getActiveTimeSlots,
 } from '../types/roomSync';
 import { intervalsOverlap } from '../services/scheduler/roomConflictDetector';
 
@@ -18,22 +18,26 @@ interface ReadOnlyRoomViewProps {
   rooms: RoomSpec[];
   bookings: BookingItem[];
   semesterMeta: SemesterMeta;
+  isServerlessQrSnapshot?: boolean;
   onChangeRoom: (roomId: string) => void;
   onExitReadOnly: () => void;
 }
 
 /**
- * 문 앞 시간표 QR 스캔 전용 모바일/태블릿 최적화 실시간 조회 화면 (?view=readonly&room=...)
+ * 문 앞 시간표 QR 스캔 전용 모바일/태블릿 최적화 실시간 조회 화면
+ * - 백엔드 없이 URL 해시(#d=...) 압축 페이로드로 어느 스마트폰에서나 실제 최신 시간표 표시
  */
 export const ReadOnlyRoomView: React.FC<ReadOnlyRoomViewProps> = ({
   room,
   rooms,
   bookings,
   semesterMeta,
+  isServerlessQrSnapshot = false,
   onChangeRoom,
   onExitReadOnly,
 }) => {
   const roomBookings = bookings.filter((b) => b.roomId === room.id);
+  const timeSlots = getActiveTimeSlots(semesterMeta);
   const hasSat = roomBookings.some((b) => b.day === 'sat');
   const activeDays = hasSat ? DAY_ORDER : WEEKDAY_ORDER;
 
@@ -46,10 +50,11 @@ export const ReadOnlyRoomView: React.FC<ReadOnlyRoomViewProps> = ({
               <Building2 className="h-5 w-5" />
             </div>
             <div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <h1 className="text-base font-extrabold">{room.name} 실시간 시간표</h1>
-                <span className="rounded bg-emerald-500/20 px-2 py-0.5 text-[10px] font-bold text-emerald-300">
-                  QR 조회 모드
+                <span className="inline-flex items-center gap-1 rounded bg-emerald-500/20 px-2 py-0.5 text-[10px] font-bold text-emerald-300">
+                  <QrCode className="h-3 w-3" />
+                  {isServerlessQrSnapshot ? '무서버 QR 스냅샷' : 'QR 조회 모드'}
                 </span>
               </div>
               <p className="text-xs text-slate-300">
@@ -59,18 +64,20 @@ export const ReadOnlyRoomView: React.FC<ReadOnlyRoomViewProps> = ({
           </div>
 
           <div className="flex items-center gap-2">
-            <select
-              aria-label="다른 특별실 보기"
-              value={room.id}
-              onChange={(e) => onChangeRoom(e.target.value)}
-              className="rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-xs font-semibold text-white"
-            >
-              {rooms.map((r) => (
-                <option key={r.id} value={r.id}>
-                  {r.name}
-                </option>
-              ))}
-            </select>
+            {!isServerlessQrSnapshot && rooms.length > 1 && (
+              <select
+                aria-label="다른 특별실 보기"
+                value={room.id}
+                onChange={(e) => onChangeRoom(e.target.value)}
+                className="rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-xs font-semibold text-white"
+              >
+                {rooms.map((r) => (
+                  <option key={r.id} value={r.id}>
+                    {r.name}
+                  </option>
+                ))}
+              </select>
+            )}
             <button
               type="button"
               onClick={onExitReadOnly}
@@ -112,7 +119,7 @@ export const ReadOnlyRoomView: React.FC<ReadOnlyRoomViewProps> = ({
               </tr>
             </thead>
             <tbody>
-              {TIME_SLOT_PRESETS.map((slot) => (
+              {timeSlots.map((slot) => (
                 <tr key={slot.id}>
                   <th className="border-b border-r border-slate-200 bg-slate-50 px-2 py-2 text-center font-semibold">
                     <div>{slot.shortLabel}</div>

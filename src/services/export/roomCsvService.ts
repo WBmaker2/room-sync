@@ -6,6 +6,7 @@ import {
   PriorityLevel,
   RoomSpec,
   TIME_SLOT_PRESETS,
+  TimeSlotPreset,
   minutesToTime,
   timeToMinutes,
 } from '../../types/roomSync';
@@ -133,31 +134,45 @@ export function inspectCsvForMapping(csvText: string): ParsedCsvPreview {
   };
 }
 
-function resolvePeriodToMinutes(rawPeriod: string): { startMin: number; endMin: number } | null {
+function resolvePeriodToMinutes(
+  rawPeriod: string,
+  timeSlots: TimeSlotPreset[] = TIME_SLOT_PRESETS,
+): { startMin: number; endMin: number } | null {
   const clean = rawPeriod.trim();
   if (!clean) return null;
 
-  // 예: "1", "1교시", "5~6교시" (연강 지원!)
-  const rangeMatch = clean.match(/([1-7])\s*[~\-]\s*([1-7])/);
+  const regularSlots = timeSlots.filter((s) => s.group === 'regular');
+  const afterSlots = timeSlots.filter((s) => s.group === 'afterschool');
+  const eveningSlots = timeSlots.filter((s) => s.group === 'evening');
+
+  // 예: "1", "1교시", "3~4교시" (연강 지원!)
+  const rangeMatch = clean.match(/([1-9])\s*[~\-]\s*([1-9])/);
   if (rangeMatch) {
     const startIdx = Number(rangeMatch[1]) - 1;
     const endIdx = Number(rangeMatch[2]) - 1;
-    const s = TIME_SLOT_PRESETS[startIdx];
-    const e = TIME_SLOT_PRESETS[endIdx];
+    const s = regularSlots[startIdx] ?? timeSlots[startIdx];
+    const e = regularSlots[endIdx] ?? timeSlots[endIdx];
     if (s && e && e.endMin > s.startMin) {
       return { startMin: s.startMin, endMin: e.endMin };
     }
   }
 
-  const singleMatch = clean.match(/^([1-7])\s*교시?$/);
+  const singleMatch = clean.match(/^([1-9])\s*교시?$/);
   if (singleMatch) {
-    const preset = TIME_SLOT_PRESETS[Number(singleMatch[1]) - 1];
+    const idx = Number(singleMatch[1]) - 1;
+    const preset = regularSlots[idx] ?? timeSlots[idx];
     if (preset) return { startMin: preset.startMin, endMin: preset.endMin };
   }
 
-  if (/방과후\s*2/.test(clean)) return { startMin: 1050, endMin: 1110 };
-  if (/방과후|늘봄/.test(clean)) return { startMin: 990, endMin: 1050 };
-  if (/야간|저녁/.test(clean)) return { startMin: 1110, endMin: 1230 };
+  if (/방과후\s*2|늘봄\s*2/.test(clean) && afterSlots[1]) {
+    return { startMin: afterSlots[1].startMin, endMin: afterSlots[1].endMin };
+  }
+  if (/방과후|늘봄/.test(clean) && afterSlots[0]) {
+    return { startMin: afterSlots[0].startMin, endMin: afterSlots[0].endMin };
+  }
+  if (/야간|저녁/.test(clean) && eveningSlots[0]) {
+    return { startMin: eveningSlots[0].startMin, endMin: eveningSlots[0].endMin };
+  }
 
   const hhmmRange = clean.match(/(\d{1,2}:\d{2})\s*[~\-]\s*(\d{1,2}:\d{2})/);
   if (hhmmRange) {
@@ -172,6 +187,7 @@ export function parseBookingsWithColumnMapping(
   mapping: CsvColumnMapping,
   rooms: RoomSpec[],
   defaultPriority: PriorityLevel = 1,
+  timeSlots: TimeSlotPreset[] = TIME_SLOT_PRESETS,
 ): CsvImportResult {
   const roomById = new Map(rooms.map((r) => [r.id.toLowerCase(), r]));
   const roomByName = new Map(rooms.map((r) => [r.name.trim(), r]));
@@ -213,7 +229,7 @@ export function parseBookingsWithColumnMapping(
       startMin = timeToMinutes(rawStart);
       endMin = Math.max(startMin + 30, timeToMinutes(rawEnd));
     } else if (rawPeriod) {
-      const resolved = resolvePeriodToMinutes(rawPeriod);
+      const resolved = resolvePeriodToMinutes(rawPeriod, timeSlots);
       if (resolved) {
         startMin = resolved.startMin;
         endMin = resolved.endMin;

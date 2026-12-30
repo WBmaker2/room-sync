@@ -5,9 +5,9 @@ import {
   DayOfWeek,
   RoomSpec,
   SemesterMeta,
-  TIME_SLOT_PRESETS,
   WEEKDAY_ORDER,
   formatTimeRange,
+  getActiveTimeSlots,
 } from '../../../types/roomSync';
 import { intervalsOverlap } from '../../scheduler/roomConflictDetector';
 import { escapeXml } from './contentHpf';
@@ -179,16 +179,17 @@ ${bannerCellsXml}
         </hp:tr>
       </hp:tbl>`;
 
-  // 2. 메인 주간 시간표 표 (연속 교시 연강 rowSpan 자동 계산)
+  // 2. 메인 주간 시간표 표 (학교급 동적 시정표 + 연강 rowSpan 자동 계산)
+  const timeSlots = getActiveTimeSlots(semesterMeta);
   const headerRowHeight = 2500;
-  const bodyRowHeight = 3600;
-  const slotCount = TIME_SLOT_PRESETS.length;
+  const bodyRowHeight = Math.max(3000, Math.floor(36000 / Math.max(1, timeSlots.length)));
+  const slotCount = timeSlots.length;
   const totalRows = 1 + slotCount;
   const totalGridHeight = headerRowHeight + slotCount * bodyRowHeight;
 
   // 각 (dayIdx, rowIdx) 셀별 매칭 예약 배열 선계산
   const gridMatches: BookingItem[][][] = activeDays.map((day) =>
-    TIME_SLOT_PRESETS.map((slot) =>
+    timeSlots.map((slot) =>
       roomBookings
         .filter(
           (b) =>
@@ -243,7 +244,7 @@ ${bannerCellsXml}
     ),
   ].join('\n');
 
-  const bodyRowsXml = TIME_SLOT_PRESETS.map((slot, rowIdx) => {
+  const bodyRowsXml = timeSlots.map((slot, rowIdx) => {
     const rAddr = rowIdx + 1;
     const timeCell = buildCell({
       colAddr: 0,

@@ -1,4 +1,6 @@
 import {
+  AcademicBlockout,
+  BELL_SCHEDULE_PRESETS,
   BookingItem,
   BookingRequest,
   DayOfWeek,
@@ -6,6 +8,7 @@ import {
   PriorityLevel,
   RoomSpec,
   SemesterMeta,
+  SharedResource,
 } from '../types/roomSync';
 
 export const DEFAULT_SEMESTER_META: SemesterMeta = {
@@ -13,7 +16,73 @@ export const DEFAULT_SEMESTER_META: SemesterMeta = {
   semesterLabel: '2026-2학기',
   semesterStartDate: '2026-08-31',
   semesterEndDate: '2026-12-24',
+  schoolLevel: 'high',
+  timeSlots: BELL_SCHEDULE_PRESETS.high.slots,
 };
+
+export const SAMPLE_SHARED_RESOURCES: SharedResource[] = [
+  {
+    id: 'res-chromebook',
+    name: '크롬북 충전카트 (30대입)',
+    totalUnits: 2,
+    managerDept: '미래정보부',
+    notes: '본관 3층 교무실 옆 보관 · 사용 후 전원 플러그 연결',
+  },
+  {
+    id: 'res-wireless-amp',
+    name: '이동식 대형 앰프·무선마이크 세트',
+    totalUnits: 2,
+    managerDept: '교무기획부',
+    notes: '방송실 대여 대장 작성 필수',
+  },
+  {
+    id: 'res-vr-kit',
+    name: 'VR/AR 체험 헤드셋 키트 (15대)',
+    totalUnits: 1,
+    managerDept: '미래정보부',
+    notes: '렌즈 소독 티슈 동봉',
+  },
+  {
+    id: 'res-portable-beam',
+    name: '이동식 고광도 빔프로젝터',
+    totalUnits: 1,
+    managerDept: '교육연구부',
+    notes: 'HDMI·USB-C 어댑터 포함',
+  },
+];
+
+export const SAMPLE_BLOCKOUTS: AcademicBlockout[] = [
+  {
+    id: 'blk-midterm',
+    title: '2학기 중간고사 기간',
+    type: 'exam',
+    startDate: '2026-10-12',
+    endDate: '2026-10-15',
+    roomIds: 'all',
+    blockedPriorities: [3, 4],
+    notes: '고사 기간 중 전 공간 방과후·동아리·외부개방 일괄 보류',
+  },
+  {
+    id: 'blk-av-maint',
+    title: '시청각실 음향 콘솔 교체 공사',
+    type: 'maintenance',
+    startDate: '2026-09-21',
+    endDate: '2026-09-23',
+    roomIds: ['av-hall'],
+    blockedPriorities: [1, 2, 3, 4],
+    notes: '공사 기간 중 시청각실 전체 출입 통제 · 다목적실 대체 권장',
+  },
+  {
+    id: 'blk-holiday',
+    title: '개천절 대체공휴일',
+    type: 'holiday',
+    startDate: '2026-10-05',
+    endDate: '2026-10-05',
+    roomIds: 'all',
+    blockedPriorities: [1, 2, 3],
+    notes: '법정 공휴일 교내 일정 휴무 (사전 허가 외부개방 제외)',
+  },
+];
 
 export const SAMPLE_ROOMS: RoomSpec[] = [
   {

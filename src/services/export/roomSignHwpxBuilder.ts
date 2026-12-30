@@ -5,6 +5,7 @@ import { buildContainerXml, buildManifestXml, buildVersionXml } from './template
 import { buildContentHpf } from './templates/contentHpf';
 import { buildHeaderXml } from './templates/headerXml';
 import { buildSignSectionXml } from './templates/signSectionXml';
+import { encodeRoomQrPayload } from './qrPayloadCodec';
 
 export const HWPX_MIMETYPE = 'application/hwp+zip';
 
@@ -24,6 +25,29 @@ export function buildRoomQrUrl(roomId: string, baseUrl?: string): string {
   return url.toString();
 }
 
+/**
+ * 무서버 압축 QR URL 생성 (#d=<compressed_room_snapshot>)
+ * 백엔드 없이도 스마트폰으로 스캔하면 해당 학교·특별실의 실제 최신 시간표가 그대로 열림
+ */
+export async function buildServerlessRoomQrUrl(
+  room: RoomSpec,
+  roomBookings: BookingItem[],
+  semesterMeta: SemesterMeta,
+  baseUrl?: string,
+): Promise<string> {
+  const base = buildRoomQrUrl(room.id, baseUrl);
+  try {
+    const token = await encodeRoomQrPayload(room, roomBookings, semesterMeta);
+    // QR 버전 용량 안전 한도(약 2200자) 이내일 때 해시 페이로드 포함
+    if (base.length + token.length + 3 <= 2200) {
+      return `${base}#d=${token}`;
+    }
+  } catch {
+    // fallback to plain url
+  }
+  return base;
+}
+
 function dataUrlToUint8Array(dataUrl: string): Uint8Array {
   const base64 = dataUrl.split(',')[1] ?? '';
   if (typeof Buffer !== 'undefined') {
@@ -37,19 +61,41 @@ function dataUrlToUint8Array(dataUrl: string): Uint8Array {
   return bytes;
 }
 
-export async function generateRoomQrDataUrl(roomId: string, baseUrl?: string): Promise<string> {
-  const targetUrl = buildRoomQrUrl(roomId, baseUrl);
-  return QRCode.toDataURL(targetUrl, {
-    width: 180,
+export async function generateRoomQrDataUrl(
+  roomOrId: RoomSpec | string,
+  options?: {
+    roomBookings?: BookingItem[];
+    semesterMeta?: SemesterMeta;
+    baseUrl?: string;
+  },
+): Promise<{ dataUrl: string; targetUrl: string }> {
+  let targetUrl: string;
+  if (typeof roomOrId === 'string') {
+    targetUrl = buildRoomQrUrl(roomOrId, options?.baseUrl);
+  } else if (options?.roomBookings && options?.semesterMeta) {
+    targetUrl = await buildServerlessRoomQrUrl(
+      roomOrId,
+      options.roomBookings,
+      options.semesterMeta,
+      options.baseUrl,
+    );
+  } else {
+    targetUrl = buildRoomQrUrl(roomOrId.id, options?.baseUrl);
+  }
+
+  const dataUrl = await QRCode.toDataURL(targetUrl, {
+    width: 220,
     margin: 1,
+    errorCorrectionLevel: 'L',
     color: { dark: '#0F172A', light: '#FFFFFF' },
   });
+  return { dataUrl, targetUrl };
 }
 
 /**
  * 단일 특별실 문 앞 부착용 A4 가로 주간 시간표 .hwpx 바이너리 생성
  * - OWPML 규격: 'mimetype' 최우선(첫 엔트리) + 무압축(STORE)
- * - v1.5: 실시간 조회 QR 코드(BinData/qr.png) 임베드 및 연강 rowSpan 병합 지원
+ * - v3.0: 학교급별 동적 시정표 + 연강 rowSpan 병합 + 무서버 실데이터 압축 QR(BinData/qr.png)
  */
 export async function buildRoomSignHwpx(
   room: RoomSpec,
@@ -72,8 +118,12 @@ export async function buildRoomSignHwpx(
   let qrEmbedded = false;
   if (includeQr) {
     try {
-      const qrDataUrl = await generateRoomQrDataUrl(room.id, options?.baseUrl);
-      const qrBytes = dataUrlToUint8Array(qrDataUrl);
+      const { dataUrl } = await generateRoomQrDataUrl(room, {
+        roomBookings,
+        semesterMeta,
+        baseUrl: options?.baseUrl,
+      });
+      const qrBytes = dataUrlToUint8Array(dataUrl);
       zip.file('BinData/qr.png', qrBytes, { compression: 'STORE' });
       qrEmbedded = true;
     } catch {
@@ -108,9 +158,6 @@ export async function buildRoomSignHwpx(
   });
 }
 
-/**
- * 전체 특별실(10~15개) 문 앞 부착용 시간표 .hwpx 일괄 ZIP 생성
- */
 export async function buildAllRoomsHwpxZip(
   rooms: RoomSpec[],
   allBookings: BookingItem[],

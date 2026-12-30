@@ -5,16 +5,26 @@ import {
   DayOfWeek,
   RoomConflict,
   RoomSpec,
+  SharedResource,
   TIME_SLOT_PRESETS,
+  TimeSlotPreset,
   WEEKDAY_ORDER,
   addDaysToDateStr,
   formatTimeRange,
 } from '../../types/roomSync';
 
+const GENERIC_REQUESTER_NAMES = new Set([
+  '',
+  '담당 교사',
+  '담당교사',
+  '신청 교사',
+  '신청교사',
+  '미지정',
+  '관리자',
+]);
+
 /**
  * 반열린구간 [startA, endA) 와 [startB, endB) 의 겹침 여부 판정.
- * 예: 13:00~14:00 (780~840) 과 14:00~15:00 (840~900) 은 겹치지 않음 (false).
- * 예: 13:50~14:30 (830~870) 과 14:00~15:00 (840~900) 은 겹침 (true).
  */
 export function intervalsOverlap(
   startA: number,
@@ -40,10 +50,6 @@ export function getOverlapRange(
 
 /**
  * 특정 주차(weekStartMonday: YYYY-MM-DD) 기준으로 실제 유효한 일정만 필터링
- * - weekStartMonday === null 이면 '대표 주간표' 모드로 모든 일정 표시
- * - 특정 주차 지정 시:
- *   - weekly 일정: 해당 요일 날짜가 exceptionDates에 없으면 포함
- *   - single_date 일정: specificDate가 해당 주 [월~토] 범위 안에 있을 때만 포함
  */
 export function filterBookingsForWeek(
   bookings: BookingItem[],
@@ -96,13 +102,18 @@ export function checkRoomCompatibility(
   };
 }
 
+function areDisjointSingleDates(a: BookingItem, b: BookingItem): boolean {
+  return Boolean(
+    a.recurrence === 'single_date' &&
+      b.recurrence === 'single_date' &&
+      a.specificDate &&
+      b.specificDate &&
+      a.specificDate !== b.specificDate,
+  );
+}
+
 /**
- * 100% 결정론적 하드 충돌(critical) 감지기:
- * 1) 동일 공간·동일 요일 반열린구간 [startMin, endMin) 시간 겹침
- * 2) 수용인원 초과 (attendees > room.maxCapacity)
- * 3) 필수 장비 미충족 (requiredEquipment ⊄ room.equipment)
- * 4) 외부 개방(P4) 비허용 공간 배정
- * 5) 존재하지 않는 공간 ID 참조
+ * 100% 결정론적 하드 충돌(critical) 감지기
  */
 export function detectRoomConflicts(
   rooms: RoomSpec[],
@@ -190,17 +201,7 @@ export function detectRoomConflicts(
       for (let j = i + 1; j < sorted.length; j++) {
         const b = sorted[j];
         if (b.startMin >= a.endMin) break;
-
-        // 두 일정 모두 서로 다른 날짜의 single_date라면 충돌 아님
-        if (
-          a.recurrence === 'single_date' &&
-          b.recurrence === 'single_date' &&
-          a.specificDate &&
-          b.specificDate &&
-          a.specificDate !== b.specificDate
-        ) {
-          continue;
-        }
+        if (areDisjointSingleDates(a, b)) continue;
 
         const overlap = getOverlapRange(a.startMin, a.endMin, b.startMin, b.endMin);
         if (overlap) {
@@ -225,9 +226,142 @@ export function detectRoomConflicts(
 }
 
 /**
- * v1.1 운영 경고(warning) 감지기:
- * 1) buffer_violation: 동일 공간에서 앞뒤 일정 간격이 turnaroundBufferMin 미만(단, 비겹침)
- * 2) noise_interference: 동일 noiseZone 내 loud 일정과 isQuietRoom(정숙실) 일정이 동시간대 겹침
+ * Track 2: 이동식 공유 기자재 재고 풀(Pool) 스위프 라인 수량 충돌 감지기
+ * 동일 요일·겹치는 시간 구간에 요청된 수량 합계가 totalUnits를 초과하면 critical 충돌 반환
+ */
+export function detectSharedResourceConflicts(
+  resources: SharedResource[],
+  bookings: BookingItem[],
+): RoomConflict[] {
+  if (resources.length === 0) return [];
+  const conflicts: RoomConflict[] = [];
+
+  for (const resource of resources) {
+    for (const day of DAY_ORDER) {
+      const relevant = bookings
+        .filter((b) => b.day === day)
+        .map((b) => {
+          const alloc = b.sharedResources?.find((a) => a.resourceId === resource.id);
+          return alloc && alloc.quantity > 0 ? { booking: b, quantity: alloc.quantity } : null;
+        })
+        .filter((x): x is { booking: BookingItem; quantity: number } => Boolean(x));
+
+      if (relevant.length === 0) continue;
+
+      // 스위프 라인 시점 수집
+      const points = Array.from(
+        new Set(relevant.flatMap((r) => [r.booking.startMin, r.booking.endMin])),
+      ).sort((a, b) => a - b);
+
+      let peakSum = 0;
+      let peakRange: { startMin: number; endMin: number } | null = null;
+      let peakBookingIds: string[] = [];
+
+      for (let i = 0; i < points.length - 1; i++) {
+        const segStart = points[i];
+        const segEnd = points[i + 1];
+        if (segEnd <= segStart) continue;
+
+        const active = relevant.filter(
+          (r) => r.booking.startMin < segEnd && segStart < r.booking.endMin,
+        );
+        const totalReq = active.reduce((sum, item) => sum + item.quantity, 0);
+        if (totalReq > resource.totalUnits && totalReq > peakSum) {
+          peakSum = totalReq;
+          peakRange = { startMin: segStart, endMin: segEnd };
+          peakBookingIds = active.map((a) => a.booking.id).sort();
+        }
+      }
+
+      if (peakSum > resource.totalUnits && peakRange) {
+        const firstBooking = relevant.find((r) => r.booking.id === peakBookingIds[0])?.booking;
+        conflicts.push({
+          id: `resource:${resource.id}:${day}:${peakRange.startMin}`,
+          type: 'resource_shortage',
+          severity: 'critical',
+          roomId: firstBooking?.roomId ?? '',
+          day,
+          bookingIds: peakBookingIds,
+          overlapRange: peakRange,
+          resourceShortage: {
+            resourceId: resource.id,
+            resourceName: resource.name,
+            requested: peakSum,
+            totalUnits: resource.totalUnits,
+          },
+          summary: `공유 기자재 부족 [${resource.name}] ${DAY_LABELS[day]} ${formatTimeRange(peakRange.startMin, peakRange.endMin)}: 요청 ${peakSum}개 > 보유 ${resource.totalUnits}개`,
+        });
+      }
+    }
+  }
+
+  return conflicts;
+}
+
+/**
+ * Track 1: 동일 교사 동시간대 타 공간 이중 배정 감지기 (warning)
+ */
+export function detectTeacherDoubleBookings(
+  rooms: RoomSpec[],
+  bookings: BookingItem[],
+): RoomConflict[] {
+  const roomMap = new Map(rooms.map((r) => [r.id, r]));
+  const warnings: RoomConflict[] = [];
+  const byTeacherDay = new Map<string, BookingItem[]>();
+
+  for (const b of bookings) {
+    const teacher = b.requester.trim();
+    if (GENERIC_REQUESTER_NAMES.has(teacher)) continue;
+    // 행정실 외부개방 총괄 담당자는 여러 외부개방 공간을 동시 관리하므로 제외
+    if (b.priority === 4) continue;
+
+    const key = `${teacher}::${b.day}`;
+    const list = byTeacherDay.get(key);
+    if (list) list.push(b);
+    else byTeacherDay.set(key, [b]);
+  }
+
+  for (const [, list] of byTeacherDay) {
+    if (list.length < 2) continue;
+    const sorted = [...list].sort((a, b) => a.startMin - b.startMin || a.endMin - b.endMin);
+
+    for (let i = 0; i < sorted.length; i++) {
+      const a = sorted[i];
+      for (let j = i + 1; j < sorted.length; j++) {
+        const b = sorted[j];
+        if (b.startMin >= a.endMin) break;
+        if (a.roomId === b.roomId) continue; // 같은 공간은 이미 time_overlap에서 잡힘
+        if (areDisjointSingleDates(a, b)) continue;
+
+        const overlap = getOverlapRange(a.startMin, a.endMin, b.startMin, b.endMin);
+        if (!overlap) continue;
+
+        const roomA = roomMap.get(a.roomId)?.name ?? a.roomId;
+        const roomB = roomMap.get(b.roomId)?.name ?? b.roomId;
+        const pairIds = [a.id, b.id].sort();
+        warnings.push({
+          id: `teacher:${pairIds[0]}:${pairIds[1]}`,
+          type: 'teacher_double_booking',
+          severity: 'warning',
+          roomId: a.roomId,
+          day: a.day,
+          bookingIds: pairIds,
+          overlapRange: overlap,
+          teacherName: a.requester.trim(),
+          summary: `교사 이중 배정 주의 (${a.requester.trim()} · ${DAY_LABELS[a.day]} ${formatTimeRange(overlap.startMin, overlap.endMin)}): ${roomA} [${a.title}] ↔ ${roomB} [${b.title}]`,
+        });
+      }
+    }
+  }
+
+  return warnings;
+}
+
+/**
+ * 운영 경고(warning) 감지기:
+ * 1) buffer_violation: 전환 세팅 버퍼 부족
+ * 2) noise_interference: 인접 정숙 공간 소음 간섭
+ * 3) teacher_double_booking: 동일 교사 동시간대 타 공간 이중 배정
  */
 export function detectOperationalWarnings(
   rooms: RoomSpec[],
@@ -236,7 +370,6 @@ export function detectOperationalWarnings(
   const roomMap = new Map<string, RoomSpec>(rooms.map((r) => [r.id, r]));
   const warnings: RoomConflict[] = [];
 
-  // 1) 전환 버퍼 위반 체크
   const byRoomDay = new Map<string, BookingItem[]>();
   for (const b of bookings) {
     if (!roomMap.has(b.roomId)) continue;
@@ -256,6 +389,7 @@ export function detectOperationalWarnings(
     for (let i = 0; i < sorted.length - 1; i++) {
       const prev = sorted[i];
       const next = sorted[i + 1];
+      if (areDisjointSingleDates(prev, next)) continue;
       const gap = next.startMin - prev.endMin;
       if (gap >= 0 && gap < buffer) {
         const pairIds = [prev.id, next.id].sort();
@@ -272,7 +406,6 @@ export function detectOperationalWarnings(
     }
   }
 
-  // 2) 인접 구역 소음 간섭 경고
   const byDay = new Map<DayOfWeek, BookingItem[]>();
   for (const b of bookings) {
     const list = byDay.get(b.day);
@@ -289,6 +422,7 @@ export function detectOperationalWarnings(
       for (let j = i + 1; j < list.length; j++) {
         const b = list[j];
         if (a.roomId === b.roomId) continue;
+        if (areDisjointSingleDates(a, b)) continue;
         const roomB = roomMap.get(b.roomId);
         if (!roomB || roomB.noiseZone !== roomA.noiseZone) continue;
 
@@ -297,8 +431,7 @@ export function detectOperationalWarnings(
         const aNeedsQuiet = Boolean(roomA.isQuietRoom) || a.noiseLevel === 'quiet';
         const bNeedsQuiet = Boolean(roomB.isQuietRoom) || b.noiseLevel === 'quiet';
 
-        const interference = (aIsLoud && bNeedsQuiet) || (bIsLoud && aNeedsQuiet);
-        if (!interference) continue;
+        if (!((aIsLoud && bNeedsQuiet) || (bIsLoud && aNeedsQuiet))) continue;
 
         const overlap = getOverlapRange(a.startMin, a.endMin, b.startMin, b.endMin);
         if (!overlap) continue;
@@ -323,18 +456,30 @@ export function detectOperationalWarnings(
     }
   }
 
+  warnings.push(...detectTeacherDoubleBookings(rooms, bookings));
+
   return warnings;
 }
 
 export function detectAllRoomIssues(
   rooms: RoomSpec[],
   bookings: BookingItem[],
+  options?: {
+    sharedResources?: SharedResource[];
+    maintenanceConflicts?: RoomConflict[];
+  },
 ): {
   critical: RoomConflict[];
   warnings: RoomConflict[];
   all: RoomConflict[];
 } {
-  const critical = detectRoomConflicts(rooms, bookings);
+  const roomCritical = detectRoomConflicts(rooms, bookings);
+  const resourceCritical = options?.sharedResources
+    ? detectSharedResourceConflicts(options.sharedResources, bookings)
+    : [];
+  const maintCritical = options?.maintenanceConflicts ?? [];
+
+  const critical = [...roomCritical, ...resourceCritical, ...maintCritical];
   const warnings = detectOperationalWarnings(rooms, bookings);
   return {
     critical,
@@ -385,9 +530,6 @@ export function verifyResolutionIntegrity(
   };
 }
 
-/**
- * 특정 예약 ID가 연루된 충돌 목록 매핑 유틸리티
- */
 export function indexConflictsByBooking(
   conflicts: RoomConflict[],
 ): Map<string, RoomConflict[]> {
@@ -402,14 +544,15 @@ export function indexConflictsByBooking(
   return map;
 }
 
-/**
- * 키보드·모바일 접근성용: 특정 예약이 즉시 이동 가능한 무충돌 빈 슬롯 Top N 추천
- */
 export function findRecommendedFreeSlots(
-  booking: Pick<BookingItem, 'id' | 'roomId' | 'day' | 'startMin' | 'endMin' | 'attendees' | 'requiredEquipment' | 'priority'>,
+  booking: Pick<
+    BookingItem,
+    'id' | 'roomId' | 'day' | 'startMin' | 'endMin' | 'attendees' | 'requiredEquipment' | 'priority'
+  >,
   rooms: RoomSpec[],
   allBookings: BookingItem[],
   limit = 4,
+  timeSlots: TimeSlotPreset[] = TIME_SLOT_PRESETS,
 ): Array<{
   roomId: string;
   roomName: string;
@@ -445,7 +588,7 @@ export function findRecommendedFreeSlots(
     if (!compat.compatible) continue;
 
     for (const day of days) {
-      for (const preset of TIME_SLOT_PRESETS) {
+      for (const preset of timeSlots) {
         const s = preset.startMin;
         const e = s + duration;
         if (booking.priority === 4 && day !== 'sat' && s < 960) continue;

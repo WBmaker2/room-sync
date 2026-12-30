@@ -3,12 +3,12 @@ import {
   AlertTriangle,
   Check,
   CheckCircle2,
-  Cloud,
   Copy,
   Download,
   Inbox,
   QrCode,
   Send,
+  Share2,
   Upload,
   XCircle,
 } from 'lucide-react';
@@ -19,18 +19,17 @@ import {
   DAY_LABELS,
   DAY_ORDER,
   DayOfWeek,
-  FirebaseSyncConfig,
   PRIORITY_META,
   PriorityLevel,
   RoomSpec,
   SemesterMeta,
-  TIME_SLOT_PRESETS,
+  TimeSlotPreset,
   formatTimeRange,
   minutesToTime,
   timeToMinutes,
 } from '../types/roomSync';
 import { detectRoomConflicts } from '../services/scheduler/roomConflictDetector';
-import { buildRoomQrUrl } from '../services/export/roomSignHwpxBuilder';
+import { buildServerlessRoomQrUrl } from '../services/export/roomSignHwpxBuilder';
 import {
   exportWorkspaceJson,
   parseWorkspaceJson,
@@ -45,12 +44,10 @@ interface RequestPortalModalProps {
   bookings: BookingItem[];
   requests: BookingRequest[];
   semesterMeta: SemesterMeta;
-  firebaseConfig: FirebaseSyncConfig;
-  syncStatus: { mode: 'local' | 'firebase'; message: string };
+  timeSlots: TimeSlotPreset[];
   onSubmitRequest: (req: Omit<BookingRequest, 'id' | 'status' | 'submittedAt'>) => void;
   onApproveRequest: (requestId: string) => void;
   onRejectRequest: (requestId: string, reason: string) => void;
-  onSaveFirebaseConfig: (cfg: FirebaseSyncConfig) => void;
   onRestoreWorkspace: (data: {
     rooms: RoomSpec[];
     bookings: BookingItem[];
@@ -68,20 +65,17 @@ export const RequestPortalModal: React.FC<RequestPortalModalProps> = ({
   bookings,
   requests,
   semesterMeta,
-  firebaseConfig,
-  syncStatus,
+  timeSlots,
   onSubmitRequest,
   onApproveRequest,
   onRejectRequest,
-  onSaveFirebaseConfig,
   onRestoreWorkspace,
   onOpenReadOnlyRoom,
   onNotify,
 }) => {
-  const [activeTab, setActiveTab] = useState<'inbox' | 'submit' | 'sync'>('inbox');
+  const [activeTab, setActiveTab] = useState<'inbox' | 'submit' | 'share'>('inbox');
   const jsonInputRef = useRef<HTMLInputElement>(null);
 
-  // 교직원 신청 폼 상태
   const [title, setTitle] = useState('');
   const [roomId, setRoomId] = useState(rooms[0]?.id ?? '');
   const [day, setDay] = useState<DayOfWeek>('thu');
@@ -94,15 +88,11 @@ export const RequestPortalModal: React.FC<RequestPortalModalProps> = ({
   const [purpose, setPurpose] = useState('');
   const [recurrence, setRecurrence] = useState<'weekly' | 'single_date'>('single_date');
   const [specificDate, setSpecificDate] = useState('2026-09-10');
-
-  // Firebase 설정 폼
-  const [fbDraft, setFbDraft] = useState<FirebaseSyncConfig>(firebaseConfig);
   const [copiedRoomId, setCopiedRoomId] = useState<string | null>(null);
 
   const roomMap = new Map(rooms.map((r) => [r.id, r]));
   const pendingCount = requests.filter((r) => r.status === 'pending').length;
 
-  // 신청 폼 사전 충돌 시뮬레이션
   const draftPrecheck = useMemo(() => {
     const startMin = timeToMinutes(startStr);
     const endMin = Math.max(startMin + 30, timeToMinutes(endStr));
@@ -173,16 +163,22 @@ export const RequestPortalModal: React.FC<RequestPortalModalProps> = ({
       onNotify('유효한 RoomSync 백업 JSON 파일이 아닙니다.', 'error');
     } else {
       onRestoreWorkspace(parsed);
-      onNotify(`백업 스냅샷(${parsed.rooms.length}개 공간 · ${parsed.bookings.length}건 일정)을 복원했습니다.`, 'success');
+      onNotify(
+        `백업 스냅샷(${parsed.rooms.length}개 공간 · ${parsed.bookings.length}건 일정)을 복원했습니다.`,
+        'success',
+      );
     }
     if (jsonInputRef.current) jsonInputRef.current.value = '';
   };
 
-  const handleCopyQrLink = async (rId: string) => {
+  const handleCopyServerlessQrLink = async (room: RoomSpec) => {
     try {
-      await navigator.clipboard.writeText(buildRoomQrUrl(rId));
-      setCopiedRoomId(rId);
-      window.setTimeout(() => setCopiedRoomId((prev) => (prev === rId ? null : prev)), 2000);
+      const roomBookings = bookings.filter((b) => b.roomId === room.id);
+      const url = await buildServerlessRoomQrUrl(room, roomBookings, semesterMeta);
+      await navigator.clipboard.writeText(url);
+      setCopiedRoomId(room.id);
+      onNotify(`'${room.name}' 무서버 실데이터 QR 공유 링크를 복사했습니다.`, 'success');
+      window.setTimeout(() => setCopiedRoomId((prev) => (prev === room.id ? null : prev)), 2000);
     } catch {
       // ignore
     }
@@ -192,8 +188,8 @@ export const RequestPortalModal: React.FC<RequestPortalModalProps> = ({
     <ModalDialog
       open={open}
       onClose={onClose}
-      title="교직원 대관 신청 · 승인함 & 실시간 협업 센터"
-      subtitle="교직원 신청 접수 → 충돌 사전 검증 → 원클릭 승인 및 실시간 동기화·QR 공유를 관리합니다."
+      title="교직원 대관 신청 · 승인함 & 무서버 QR 공유 센터"
+      subtitle="별도 서버 없이 신청 접수·사전 충돌 검증·원클릭 승인 및 압축 QR 링크 공유를 지원합니다."
       size="xl"
     >
       <div className="space-y-4">
@@ -206,7 +202,6 @@ export const RequestPortalModal: React.FC<RequestPortalModalProps> = ({
           aria-hidden="true"
         />
 
-        {/* 탭 바 */}
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-3">
           <div className="inline-flex rounded-xl bg-slate-100 p-1">
             <button
@@ -242,31 +237,21 @@ export const RequestPortalModal: React.FC<RequestPortalModalProps> = ({
 
             <button
               type="button"
-              onClick={() => setActiveTab('sync')}
+              onClick={() => setActiveTab('share')}
               className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-bold transition-colors ${
-                activeTab === 'sync'
+                activeTab === 'share'
                   ? 'bg-white text-slate-900 shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              <Cloud className="h-3.5 w-3.5" />
-              실시간 동기화 · QR · 백업
+              <Share2 className="h-3.5 w-3.5" />
+              무서버 QR 링크 · JSON 백업
             </button>
           </div>
 
-          <span
-            className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-semibold ${
-              syncStatus.mode === 'firebase'
-                ? 'bg-emerald-100 text-emerald-800'
-                : 'bg-slate-100 text-slate-700'
-            }`}
-          >
-            <span
-              className={`h-2 w-2 rounded-full ${
-                syncStatus.mode === 'firebase' ? 'bg-emerald-500' : 'bg-indigo-500'
-              }`}
-            />
-            {syncStatus.message}
+          <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 border border-emerald-200 px-2.5 py-1 text-[11px] font-semibold text-emerald-800">
+            <span className="h-2 w-2 rounded-full bg-emerald-500" />
+            100% 무서버 · IndexedDB + 다중 탭 실시간 동기화
           </span>
         </div>
 
@@ -477,7 +462,7 @@ export const RequestPortalModal: React.FC<RequestPortalModalProps> = ({
 
             <div className="space-y-1.5">
               <div className="flex flex-wrap gap-1.5">
-                {TIME_SLOT_PRESETS.map((preset) => (
+                {timeSlots.map((preset) => (
                   <button
                     key={preset.id}
                     type="button"
@@ -580,140 +565,77 @@ export const RequestPortalModal: React.FC<RequestPortalModalProps> = ({
           </form>
         )}
 
-        {/* 탭 3: 실시간 동기화 · QR · 백업 */}
-        {activeTab === 'sync' && (
+        {/* 탭 3: 무서버 압축 QR 링크 & JSON 스냅샷 백업 */}
+        {activeTab === 'share' && (
           <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
-            {/* Firebase 실시간 협업 설정 */}
-            <div className="rounded-xl border border-slate-200 bg-white p-4 space-y-3">
-              <div className="flex items-center justify-between">
-                <h2 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
-                  <Cloud className="h-4 w-4 text-indigo-600" />
-                  Firebase Firestore 다사용자 실시간 동기화 (선택)
-                </h2>
-                <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700">
-                  <input
-                    type="checkbox"
-                    checked={fbDraft.enabled}
-                    onChange={(e) => setFbDraft({ ...fbDraft, enabled: e.target.checked })}
-                    className="accent-indigo-600"
-                  />
-                  활성화
-                </label>
-              </div>
-              <p className="text-xs text-slate-500">
-                학교 Firebase 프로젝트의 웹 설정을 입력하면 교무부·행정실·교직원 간 시간표 및 신청함이 Firestore로 실시간 동기화됩니다. 미설정 시에도 로컬 IndexedDB + 다중 탭 동기화가 기본 동작합니다.
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 space-y-3">
+              <h2 className="text-sm font-bold text-slate-900">
+                학기 전체 스냅샷 JSON 백업 / 부서 간 인수인계
+              </h2>
+              <p className="text-xs text-slate-600 leading-relaxed">
+                별도 서버나 로그인 없이 교무기획부 ↔ 행정실 담당자끼리 전체 공간·일정·신청함 JSON 파일을 주고받아 100% 동일하게 복원할 수 있습니다.
               </p>
-
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 text-xs">
-                <input
-                  type="text"
-                  placeholder="학교 공유 코드 (예: hanbit-2026)"
-                  value={fbDraft.schoolCode}
-                  onChange={(e) => setFbDraft({ ...fbDraft, schoolCode: e.target.value })}
-                  className="rounded-lg border border-slate-300 px-2.5 py-2"
-                />
-                <input
-                  type="text"
-                  placeholder="Firebase Project ID"
-                  value={fbDraft.projectId}
-                  onChange={(e) => setFbDraft({ ...fbDraft, projectId: e.target.value })}
-                  className="rounded-lg border border-slate-300 px-2.5 py-2"
-                />
-                <input
-                  type="text"
-                  placeholder="Firebase Web API Key"
-                  value={fbDraft.apiKey}
-                  onChange={(e) => setFbDraft({ ...fbDraft, apiKey: e.target.value })}
-                  className="rounded-lg border border-slate-300 px-2.5 py-2"
-                />
-                <input
-                  type="text"
-                  placeholder="Firebase App ID"
-                  value={fbDraft.appId}
-                  onChange={(e) => setFbDraft({ ...fbDraft, appId: e.target.value })}
-                  className="rounded-lg border border-slate-300 px-2.5 py-2"
-                />
-              </div>
-
-              <div className="flex justify-end">
+              <div className="flex flex-wrap gap-2">
                 <button
                   type="button"
-                  onClick={() => onSaveFirebaseConfig(fbDraft)}
-                  className="rounded-lg bg-slate-900 px-4 py-1.5 text-xs font-semibold text-white hover:bg-slate-800"
+                  onClick={handleExportJson}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-indigo-700"
                 >
-                  동기화 설정 저장
+                  <Download className="h-3.5 w-3.5" />
+                  전체 JSON 백업
+                </button>
+                <button
+                  type="button"
+                  onClick={() => jsonInputRef.current?.click()}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                >
+                  <Upload className="h-3.5 w-3.5" />
+                  JSON 스냅샷 복원
                 </button>
               </div>
             </div>
 
-            {/* JSON 스냅샷 백업 + 특별실별 QR 읽기전용 링크 */}
-            <div className="space-y-4">
-              <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 space-y-2.5">
-                <h2 className="text-sm font-bold text-slate-900">
-                  학기 전체 스냅샷 JSON 백업 / 복원
-                </h2>
-                <p className="text-xs text-slate-600">
-                  서버 없이도 교무기획부 ↔ 행정실 담당자끼리 전체 공간·일정·신청함 파일을 그대로 주고받을 수 있습니다.
-                </p>
-                <div className="flex flex-wrap gap-2">
-                  <button
-                    type="button"
-                    onClick={handleExportJson}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-indigo-700"
+            <div className="rounded-xl border border-slate-200 bg-white p-4 space-y-2.5">
+              <h2 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
+                <QrCode className="h-4 w-4 text-teal-600" />
+                특별실별 무서버 실데이터 QR 공유 URL (#d=압축)
+              </h2>
+              <p className="text-[11px] text-slate-500">
+                URL 해시에 해당 특별실의 실제 최신 시간표가 압축 저장되어 타인의 스마트폰에서도 별도 DB 없이 바로 열립니다.
+              </p>
+              <div className="max-h-52 overflow-y-auto space-y-1.5 pr-1">
+                {rooms.map((r) => (
+                  <div
+                    key={r.id}
+                    className="flex items-center justify-between gap-2 rounded-lg border border-slate-100 bg-slate-50/70 px-2.5 py-1.5 text-xs"
                   >
-                    <Download className="h-3.5 w-3.5" />
-                    전체 JSON 백업
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => jsonInputRef.current?.click()}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100"
-                  >
-                    <Upload className="h-3.5 w-3.5" />
-                    JSON 스냅샷 복원
-                  </button>
-                </div>
-              </div>
-
-              <div className="rounded-xl border border-slate-200 bg-white p-4 space-y-2">
-                <h2 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
-                  <QrCode className="h-4 w-4 text-teal-600" />
-                  특별실 문 앞 QR 실시간 조회 링크
-                </h2>
-                <div className="max-h-40 overflow-y-auto space-y-1.5 pr-1">
-                  {rooms.map((r) => (
-                    <div
-                      key={r.id}
-                      className="flex items-center justify-between gap-2 rounded-lg border border-slate-100 bg-slate-50/70 px-2.5 py-1.5 text-xs"
-                    >
-                      <span className="font-semibold text-slate-800">{r.name}</span>
-                      <div className="flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            onOpenReadOnlyRoom(r.id);
-                            onClose();
-                          }}
-                          className="rounded border border-teal-200 bg-teal-50 px-2 py-0.5 text-[11px] font-semibold text-teal-800 hover:bg-teal-100"
-                        >
-                          미리보기
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void handleCopyQrLink(r.id)}
-                          className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
-                        >
-                          {copiedRoomId === r.id ? (
-                            <Check className="h-3 w-3 text-emerald-600" />
-                          ) : (
-                            <Copy className="h-3 w-3" />
-                          )}
-                          {copiedRoomId === r.id ? '복사됨' : 'URL 복사'}
-                        </button>
-                      </div>
+                    <span className="font-semibold text-slate-800">{r.name}</span>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onOpenReadOnlyRoom(r.id);
+                          onClose();
+                        }}
+                        className="rounded border border-teal-200 bg-teal-50 px-2 py-0.5 text-[11px] font-semibold text-teal-800 hover:bg-teal-100"
+                      >
+                        미리보기
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleCopyServerlessQrLink(r)}
+                        className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
+                      >
+                        {copiedRoomId === r.id ? (
+                          <Check className="h-3 w-3 text-emerald-600" />
+                        ) : (
+                          <Copy className="h-3 w-3" />
+                        )}
+                        {copiedRoomId === r.id ? '복사됨' : '압축 URL 복사'}
+                      </button>
                     </div>
-                  ))}
-                </div>
+                  </div>
+                ))}
               </div>
             </div>
           </div>
