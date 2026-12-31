@@ -156,12 +156,30 @@ async function main() {
     await freshContext.close();
     console.log('PASS [10] 빈 브라우저(무서버)에서 압축 QR URL(#d=...) 초등 40분 실제 시간표 복원 렌더링 확인');
 
+    // 11. Gemini API 키 설정 모달: 발급 링크 및 연결 테스트 버튼 검증
+    await page.getByRole('button', { name: '닫기' }).click();
+    await page.getByRole('button', { name: '오프라인', exact: true }).click();
+    await page.getByText('Google AI Studio API 키 설정 (BYOK)').waitFor({ timeout: 5000 });
+    const issueLinkHref = await page.getByRole('link', { name: /API 키 발급받기/ }).getAttribute('href');
+    if (issueLinkHref !== 'https://aistudio.google.com/apikey') {
+      throw new Error(`Expected Gemini API key link https://aistudio.google.com/apikey, got: ${issueLinkHref}`);
+    }
+    const testBtn = page.getByRole('button', { name: '연결 테스트' });
+    if (!(await testBtn.isDisabled())) {
+      throw new Error('Expected 연결 테스트 button to be disabled when input is empty');
+    }
+    await page.locator('#gemini-api-key-input').fill('AIza-short-key');
+    await testBtn.click();
+    await page.getByText(/형식이 너무 짧습니다/).waitFor({ timeout: 5000 });
+    await page.getByRole('button', { name: '취소' }).click();
+    console.log('PASS [11] Gemini API 키 설정 모달(발급 링크 · 연결 테스트 버튼 · 검증 피드백) 확인');
+
     if (consoleErrors.length > 0 || pageErrors.length > 0) {
       throw new Error(
         `Runtime errors detected! consoleErrors=${JSON.stringify(consoleErrors)}, pageErrors=${JSON.stringify(pageErrors)}`,
       );
     }
-    console.log('PASS [ALL] 콘솔 에러 0건, 페이지 에러 0건, RoomSync v3.0 전체 10단계 E2E 통과');
+    console.log('PASS [ALL] 콘솔 에러 0건, 페이지 에러 0건, RoomSync v3.0 전체 11단계 E2E 통과');
   } finally {
     if (browser) {
       await browser.close();
