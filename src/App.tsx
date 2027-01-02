@@ -13,15 +13,19 @@ import {
   Command,
   Download,
   FileSpreadsheet,
+  FolderSync,
   History,
   Inbox,
   KeyRound,
   Lock,
   MessageSquarePlus,
   Plus,
+  Radio,
   Redo2,
+  Rocket,
   RotateCcw,
   School,
+  Search,
   SlidersHorizontal,
   Sparkles,
   Undo2,
@@ -43,6 +47,11 @@ import {
   decodeRoomQrPayload,
 } from './services/export/qrPayloadCodec';
 import {
+  DecodedApplyPortalSnapshot,
+  decodeApplyPortalPayload,
+  decodeRequestTicket,
+} from './services/collab/serverlessRequestCodec';
+import {
   BoardViewMode,
   WeeklyRoomGridBoard,
 } from './components/WeeklyRoomGridBoard';
@@ -63,6 +72,11 @@ import { BlockoutManagerModal } from './components/BlockoutManagerModal';
 import { SemesterArchiveModal } from './components/SemesterArchiveModal';
 import { CommandPaletteModal } from './components/CommandPaletteModal';
 import { AuditLogModal } from './components/AuditLogModal';
+import { TeacherApplyPortalView } from './components/TeacherApplyPortalView';
+import { FileSyncAndMergeModal } from './components/FileSyncAndMergeModal';
+import { EmptySlotFinderModal } from './components/EmptySlotFinderModal';
+import { TodayKioskView } from './components/TodayKioskView';
+import { SchoolOnboardingModal } from './components/SchoolOnboardingModal';
 
 export function App() {
   const schedule = useRoomSchedule();
@@ -76,6 +90,12 @@ export function App() {
     return null;
   });
   const [qrDecodedSnapshot, setQrDecodedSnapshot] = useState<DecodedQrRoomSnapshot | null>(null);
+  const [applyPortalSnapshot, setApplyPortalSnapshot] =
+    useState<DecodedApplyPortalSnapshot | null>(null);
+  const [kioskOpen, setKioskOpen] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return new URLSearchParams(window.location.search).get('view') === 'kiosk';
+  });
 
   const [selectedRoomId, setSelectedRoomId] = useState<string>(
     schedule.rooms[0]?.id ?? 'ai-lab',
@@ -102,6 +122,9 @@ export function App() {
   const [semesterModalOpen, setSemesterModalOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [auditOpen, setAuditOpen] = useState(false);
+  const [fileSyncOpen, setFileSyncOpen] = useState(false);
+  const [slotFinderOpen, setSlotFinderOpen] = useState(false);
+  const [onboardingOpen, setOnboardingOpen] = useState(false);
   const [showWarningsList, setShowWarningsList] = useState(false);
 
   const [bookingEditorOpen, setBookingEditorOpen] = useState(false);
@@ -113,11 +136,31 @@ export function App() {
     endMin: number;
   } | null>(null);
 
-  // URL 해시(#d=...) 무서버 압축 QR 페이로드 자동 복원
+  // URL 해시(#d=..., #apply=..., #inbox-add=...) 무서버 페이로드 자동 복원
   useEffect(() => {
     const parseHash = () => {
       if (typeof window === 'undefined') return;
       const hash = window.location.hash;
+      if (hash && hash.includes('apply=')) {
+        void decodeApplyPortalPayload(hash).then((decoded) => {
+          if (decoded) {
+            setApplyPortalSnapshot(decoded);
+          }
+        });
+        return;
+      }
+      setApplyPortalSnapshot(null);
+
+      if (hash && hash.includes('inbox-add=')) {
+        const decodedTicket = decodeRequestTicket(hash);
+        if (decodedTicket) {
+          schedule.importTicketsBatch([decodedTicket]);
+          setPortalOpen(true);
+          window.history.replaceState({}, '', window.location.pathname);
+        }
+        return;
+      }
+
       if (hash && hash.includes('d=')) {
         void decodeRoomQrPayload(hash).then((decoded) => {
           if (decoded) {
@@ -132,7 +175,7 @@ export function App() {
     parseHash();
     window.addEventListener('hashchange', parseHash);
     return () => window.removeEventListener('hashchange', parseHash);
-  }, []);
+  }, [schedule.importTicketsBatch]);
 
   // 전역 단축키: Cmd/Ctrl+K (커맨드 팔레트), Cmd/Ctrl+Z (Undo), Cmd/Ctrl+Shift+Z (Redo)
   useEffect(() => {
@@ -170,6 +213,36 @@ export function App() {
     document.addEventListener('mousedown', onClick);
     return () => document.removeEventListener('mousedown', onClick);
   }, [openMenu]);
+
+  // Track 1: 무서버 교직원 신청 포털 모드 (#apply=...)
+  if (applyPortalSnapshot) {
+    return (
+      <TeacherApplyPortalView
+        snapshot={applyPortalSnapshot}
+        onExitToAdmin={() => {
+          setApplyPortalSnapshot(null);
+          window.history.replaceState({}, '', window.location.pathname);
+        }}
+      />
+    );
+  }
+
+  // Track 3: 오늘의 전 특별실 라이브 현황판 (키오스크 모드)
+  if (kioskOpen) {
+    return (
+      <TodayKioskView
+        rooms={schedule.rooms}
+        bookings={schedule.visibleBookings}
+        semesterMeta={schedule.semesterMeta}
+        onExit={() => {
+          setKioskOpen(false);
+          if (window.location.search.includes('view=kiosk')) {
+            window.history.replaceState({}, '', window.location.pathname);
+          }
+        }}
+      />
+    );
+  }
 
   // QR 스캔 전용 읽기 모드 (?view=readonly&room=... 또는 #d=...)
   if (readOnlyRoomId) {
@@ -369,8 +442,34 @@ export function App() {
               </button>
 
               {openMenu === 'tools' && (
-                <div className="absolute right-0 mt-1.5 w-64 rounded-2xl border border-slate-200 bg-white p-1.5 shadow-xl z-40">
+                <div className="absolute right-0 mt-1.5 w-72 rounded-2xl border border-slate-200 bg-white p-1.5 shadow-xl z-40 max-h-[75vh] overflow-y-auto">
                   {[
+                    {
+                      label: '스마트 빈 공간 찾기',
+                      desc: '인원·장비·기자재로 충돌 0건 빈 실 추천',
+                      icon: <Search className="h-4 w-4 text-emerald-600" />,
+                      onClick: () => setSlotFinderOpen(true),
+                    },
+                    {
+                      label: '오늘의 현황판 (키오스크)',
+                      desc: '복도 태블릿·교무실 모니터 라이브 뷰',
+                      icon: <Radio className="h-4 w-4 text-indigo-600" />,
+                      onClick: () => setKioskOpen(true),
+                    },
+                    {
+                      label: '로컬 파일 연동 · JSON 병합',
+                      desc: schedule.boundFileName
+                        ? `연결됨: ${schedule.boundFileName}`
+                        : '폴더 자동 저장 & 덮어쓰기 방지 Diff',
+                      icon: <FolderSync className="h-4 w-4 text-teal-600" />,
+                      onClick: () => setFileSyncOpen(true),
+                    },
+                    {
+                      label: '우리 학교 30초 세팅 마법사',
+                      desc: '학교명·시정표·특별실 프리셋 원클릭 시작',
+                      icon: <Rocket className="h-4 w-4 text-amber-600" />,
+                      onClick: () => setOnboardingOpen(true),
+                    },
                     {
                       label: '학교급별 시정표(종소리)',
                       desc: '초40 · 중45 · 고50 · 단축35분',
@@ -776,6 +875,7 @@ export function App() {
             setPresetSlot(slot);
             setBookingEditorOpen(true);
           }}
+          onBulkUpdate={schedule.bulkUpdateBookings}
         />
       </main>
 
@@ -843,6 +943,8 @@ export function App() {
         onClose={() => setDoorSignOpen(false)}
         rooms={schedule.rooms}
         bookings={schedule.visibleBookings}
+        blockouts={schedule.blockouts}
+        activeWeekMonday={schedule.activeWeekMonday}
         semesterMeta={schedule.semesterMeta}
         onUpdateSemesterMeta={schedule.setSemesterMeta}
         initialRoomId={selectedRoomId}
@@ -891,8 +993,10 @@ export function App() {
         onSubmitRequest={schedule.submitRequest}
         onApproveRequest={schedule.approveRequest}
         onRejectRequest={schedule.rejectRequest}
+        onImportTickets={schedule.importTicketsBatch}
         onRestoreWorkspace={schedule.restoreWorkspace}
         onOpenReadOnlyRoom={(rId) => setReadOnlyRoomId(rId)}
+        onOpenFileSync={() => setFileSyncOpen(true)}
         onNotify={schedule.notify}
       />
 
@@ -966,7 +1070,53 @@ export function App() {
           openDoorSign: () => setDoorSignOpen(true),
           openNlParse: () => setNlModalOpen(true),
           switchTeacherView: () => setViewMode('teacher-week'),
+          openSlotFinder: () => setSlotFinderOpen(true),
+          openKiosk: () => setKioskOpen(true),
+          openFileSync: () => setFileSyncOpen(true),
+          openOnboarding: () => setOnboardingOpen(true),
         }}
+      />
+
+      <FileSyncAndMergeModal
+        open={fileSyncOpen}
+        onClose={() => setFileSyncOpen(false)}
+        rooms={schedule.rooms}
+        bookings={schedule.bookings}
+        requests={schedule.requests}
+        semesterMeta={schedule.semesterMeta}
+        boundFileHandle={schedule.boundFileHandle}
+        boundFileName={schedule.boundFileName}
+        autoSaveBoundFile={schedule.autoSaveBoundFile}
+        lastFileSavedAt={schedule.lastFileSavedAt}
+        unsavedChangesSinceBackup={schedule.unsavedChangesSinceBackup}
+        onBindFileHandle={schedule.bindLocalFileHandle}
+        onToggleAutoSave={schedule.setAutoSaveBoundFile}
+        onMarkBackedUp={schedule.markBackedUp}
+        onApplyWorkspace={schedule.applyMergedWorkspace}
+        onNotify={schedule.notify}
+      />
+
+      <EmptySlotFinderModal
+        open={slotFinderOpen}
+        onClose={() => setSlotFinderOpen(false)}
+        rooms={schedule.rooms}
+        bookings={schedule.visibleBookings}
+        timeSlots={schedule.timeSlots}
+        sharedResources={schedule.sharedResources}
+        blockouts={schedule.blockouts}
+        activeWeekMonday={schedule.activeWeekMonday}
+        onBookSlot={(slot) => {
+          setEditingBooking(null);
+          setPresetSlot(slot);
+          setBookingEditorOpen(true);
+        }}
+      />
+
+      <SchoolOnboardingModal
+        open={onboardingOpen}
+        onClose={() => setOnboardingOpen(false)}
+        currentMeta={schedule.semesterMeta}
+        onComplete={schedule.applyOnboardingPreset}
       />
 
       <AuditLogModal

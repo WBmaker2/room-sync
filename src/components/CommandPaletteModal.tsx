@@ -9,10 +9,14 @@ import {
   CloudRain,
   Command,
   FileSpreadsheet,
+  FolderSync,
   History,
   Inbox,
   MessageSquarePlus,
+  Radio,
+  Rocket,
   Search,
+  Sparkles,
   UserCheck,
   Zap,
 } from 'lucide-react';
@@ -49,6 +53,10 @@ interface CommandPaletteModalProps {
     openDoorSign: () => void;
     openNlParse: () => void;
     switchTeacherView: () => void;
+    openSlotFinder: () => void;
+    openKiosk: () => void;
+    openFileSync: () => void;
+    openOnboarding: () => void;
   };
 }
 
@@ -79,6 +87,38 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         detail: '대안 A(대체 공간) · 대안 B(시간 이동) 계산',
         icon: <Zap className="h-4 w-4 text-rose-600" />,
         onSelect: actions.openAutoResolve,
+      },
+      {
+        id: 'act-slot-finder',
+        group: '실행 도구',
+        label: '스마트 빈 공간 찾기 (조건별 1클릭 예약)',
+        detail: '요일·인원·장비·공유기자재로 충돌 0건 빈 공간 추천',
+        icon: <Sparkles className="h-4 w-4 text-emerald-600" />,
+        onSelect: actions.openSlotFinder,
+      },
+      {
+        id: 'act-kiosk',
+        group: '실행 도구',
+        label: '오늘의 특별실 라이브 현황판 (키오스크)',
+        detail: '교무실 모니터·복도 태블릿용 실시간 사용 중/비어있음 뷰',
+        icon: <Radio className="h-4 w-4 text-indigo-600" />,
+        onSelect: actions.openKiosk,
+      },
+      {
+        id: 'act-file-sync',
+        group: '실행 도구',
+        label: '로컬 파일 자동 연동 · 스마트 JSON 비교/병합',
+        detail: 'OneDrive/로컬 폴더 자동 저장 및 Diff 선택 병합',
+        icon: <FolderSync className="h-4 w-4 text-teal-600" />,
+        onSelect: actions.openFileSync,
+      },
+      {
+        id: 'act-onboarding',
+        group: '실행 도구',
+        label: '우리 학교 30초 세팅 마법사',
+        detail: '학교명·시정표·특별실 프리셋 3단계 원클릭 초기화',
+        icon: <Rocket className="h-4 w-4 text-amber-600" />,
+        onSelect: actions.openOnboarding,
       },
       {
         id: 'act-bell',

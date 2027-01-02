@@ -174,12 +174,81 @@ async function main() {
     await page.getByRole('button', { name: '취소' }).click();
     console.log('PASS [11] Gemini API 키 설정 모달(발급 링크 · 연결 테스트 버튼 · 검증 피드백) 확인');
 
+    // 12. Track 1: 무서버 교직원 신청 포털 링크 생성 -> 빈 시크릿 브라우저에서 신청 티켓 생성 -> 마스터 일괄 접수!
+    await page.getByRole('button', { name: /신청·승인함/ }).click();
+    await page.getByRole('button', { name: /무서버 신청 배포/ }).click();
+    await page.getByRole('button', { name: /교직원 신청 포털 링크 생성/ }).click();
+    const applyHref = await page.getByRole('link', { name: /신청 포털 새 탭에서 열기/ }).getAttribute('href');
+    if (!applyHref || !applyHref.includes('#apply=')) {
+      throw new Error(`Expected serverless #apply= portal URL, got: ${applyHref}`);
+    }
+    const teacherCtx = await browser.newContext({ viewport: { width: 1280, height: 860 } });
+    const teacherPage = await teacherCtx.newPage();
+    teacherPage.on('pageerror', (err) => pageErrors.push(String(err)));
+    await teacherPage.goto(applyHref, { waitUntil: 'networkidle' });
+    await teacherPage.getByText('무서버 신청 티켓 모드').waitFor({ timeout: 5000 });
+    await teacherPage.locator('#apply-title').fill('무서버 E2E 융합발표회');
+    await teacherPage.locator('#apply-requester').fill('이도윤');
+    await teacherPage.getByRole('button', { name: /무서버 신청 티켓 생성하기/ }).click();
+    const generatedText = await teacherPage.locator('div.font-mono').first().innerText();
+    await teacherCtx.close();
+    if (!generatedText.includes('RSREQ:v1:')) {
+      throw new Error(`Expected RSREQ:v1: ticket in generated output, got: ${generatedText}`);
+    }
+    await page.getByLabel('메신저 신청 티켓 붙여넣기').fill(generatedText);
+    await page.getByRole('button', { name: /추출된 1건 신청함에 일괄 접수/ }).click();
+    await page.getByText('무서버 E2E 융합발표회', { exact: true }).waitFor({ timeout: 5000 });
+    await page.getByRole('button', { name: '닫기' }).click();
+    console.log('PASS [12] Track 1 무서버 신청 포털(#apply) -> RSREQ 티켓 생성 -> 일괄 접수 왕복 확인');
+
+    // 13. Track 3: 스마트 빈 공간 찾기 & 오늘의 현황판(키오스크) 확인
+    await page.getByRole('button', { name: '운영 도구' }).click();
+    await page.getByRole('button', { name: /스마트 빈 공간 찾기/ }).click();
+    await page.getByText(/충돌 0건 추천 빈 슬롯/).waitFor({ timeout: 5000 });
+    await page.getByRole('button', { name: '닫기' }).click();
+
+    await page.getByRole('button', { name: '운영 도구' }).click();
+    await page.getByRole('button', { name: /오늘의 현황판/ }).click();
+    await page.getByText('무서버 키오스크 모드').waitFor({ timeout: 5000 });
+    await page.getByRole('button', { name: '2교시 10:20' }).click();
+    await page.getByRole('button', { name: '관리자 보드' }).click();
+    console.log('PASS [13] Track 3 스마트 빈 공간 찾기 & 오늘의 특별실 키오스크 현황판 확인');
+
+    // 14. Track 2 & 4: 로컬 파일 연동/병합 모달 + 주간 확정 안내문 .hwpx + 다중 선택 일괄 편집 + 30초 세팅 마법사 확인
+    await page.getByRole('button', { name: '운영 도구' }).click();
+    await page.getByRole('button', { name: /로컬 파일 연동/ }).click();
+    await page.getByText('로컬 파일 자동 연동 & 스마트 JSON 비교·병합').waitFor({ timeout: 5000 });
+    await page.getByRole('button', { name: '닫기' }).click();
+
+    await page.getByRole('button', { name: '문 앞 시간표 .hwpx', exact: true }).click();
+    const [noticeDownload] = await Promise.all([
+      page.waitForEvent('download'),
+      page.getByRole('button', { name: '주간 확정 안내문 .hwpx' }).click(),
+    ]);
+    await page.getByRole('button', { name: '닫기' }).click();
+
+    await page.getByRole('button', { name: '다중 선택' }).click();
+    await page.getByText(/일정 카드를 클릭해 선택하세요/).waitFor({ timeout: 5000 });
+    await page.getByRole('button', { name: /일괄 편집 중/ }).click();
+
+    await page.getByRole('button', { name: '운영 도구' }).click();
+    await page.getByRole('button', { name: /우리 학교 30초 세팅 마법사/ }).click();
+    await page.locator('#onb-school').fill('새빛초등학교');
+    await page.getByRole('button', { name: /초등학교 \(40분 수업\)/ }).click();
+    await page.getByRole('button', { name: '다음 단계 →' }).click();
+    await page.getByRole('button', { name: '다음 단계 →' }).click();
+    await page.getByRole('button', { name: '우리 학교 세팅 완료' }).click();
+    await page.getByText(/새빛초등학교 · /).waitFor({ timeout: 5000 });
+    console.log(
+      `PASS [14] Track 2·4 파일 연동 모달 · 주간 안내문(${noticeDownload.suggestedFilename()}) · 다중 선택 · 30초 세팅 마법사 확인`,
+    );
+
     if (consoleErrors.length > 0 || pageErrors.length > 0) {
       throw new Error(
         `Runtime errors detected! consoleErrors=${JSON.stringify(consoleErrors)}, pageErrors=${JSON.stringify(pageErrors)}`,
       );
     }
-    console.log('PASS [ALL] 콘솔 에러 0건, 페이지 에러 0건, RoomSync v3.0 전체 11단계 E2E 통과');
+    console.log('PASS [ALL] 콘솔 에러 0건, 페이지 에러 0건, RoomSync v4.0 전체 14단계 E2E 통과');
   } finally {
     if (browser) {
       await browser.close();

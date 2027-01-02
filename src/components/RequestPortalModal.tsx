@@ -5,10 +5,14 @@ import {
   CheckCircle2,
   Copy,
   Download,
+  ExternalLink,
+  FolderSync,
   Inbox,
+  Link2,
   QrCode,
   Send,
   Share2,
+  Ticket,
   Upload,
   XCircle,
 } from 'lucide-react';
@@ -34,6 +38,12 @@ import {
   exportWorkspaceJson,
   parseWorkspaceJson,
 } from '../services/collab/collabSyncService';
+import {
+  DecodedRequestTicket,
+  buildRequestFingerprint,
+  buildTeacherApplyPortalUrl,
+  extractRequestTicketsFromText,
+} from '../services/collab/serverlessRequestCodec';
 import { downloadTextFile } from '../services/export/roomIcsExporter';
 import { ModalDialog } from './ModalDialog';
 
@@ -48,6 +58,7 @@ interface RequestPortalModalProps {
   onSubmitRequest: (req: Omit<BookingRequest, 'id' | 'status' | 'submittedAt'>) => void;
   onApproveRequest: (requestId: string) => void;
   onRejectRequest: (requestId: string, reason: string) => void;
+  onImportTickets: (tickets: DecodedRequestTicket[]) => { addedCount: number; skippedCount: number };
   onRestoreWorkspace: (data: {
     rooms: RoomSpec[];
     bookings: BookingItem[];
@@ -55,6 +66,7 @@ interface RequestPortalModalProps {
     semesterMeta: SemesterMeta;
   }) => void;
   onOpenReadOnlyRoom: (roomId: string) => void;
+  onOpenFileSync: () => void;
   onNotify: (msg: string, tone?: 'info' | 'success' | 'warning' | 'error') => void;
 }
 
@@ -69,12 +81,17 @@ export const RequestPortalModal: React.FC<RequestPortalModalProps> = ({
   onSubmitRequest,
   onApproveRequest,
   onRejectRequest,
+  onImportTickets,
   onRestoreWorkspace,
   onOpenReadOnlyRoom,
+  onOpenFileSync,
   onNotify,
 }) => {
-  const [activeTab, setActiveTab] = useState<'inbox' | 'submit' | 'share'>('inbox');
+  const [activeTab, setActiveTab] = useState<'inbox' | 'tickets' | 'submit' | 'share'>('inbox');
   const jsonInputRef = useRef<HTMLInputElement>(null);
+  const [bulkTicketText, setBulkTicketText] = useState('');
+  const [applyPortalUrl, setApplyPortalUrl] = useState<string>('');
+  const [copiedApplyLink, setCopiedApplyLink] = useState(false);
 
   const [title, setTitle] = useState('');
   const [roomId, setRoomId] = useState(rooms[0]?.id ?? '');
@@ -184,6 +201,47 @@ export const RequestPortalModal: React.FC<RequestPortalModalProps> = ({
     }
   };
 
+  const existingFingerprints = useMemo(
+    () =>
+      new Set(
+        requests.map((r) => buildRequestFingerprint({ purpose: r.purpose, booking: r.booking })),
+      ),
+    [requests],
+  );
+
+  const extractedBulk = useMemo(
+    () =>
+      bulkTicketText.trim()
+        ? extractRequestTicketsFromText(bulkTicketText, existingFingerprints)
+        : { tickets: [], duplicateCount: 0, invalidCount: 0 },
+    [bulkTicketText, existingFingerprints],
+  );
+
+  const handleGenerateAndCopyApplyLink = async () => {
+    const url = await buildTeacherApplyPortalUrl(rooms, bookings, semesterMeta);
+    setApplyPortalUrl(url);
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopiedApplyLink(true);
+      window.setTimeout(() => setCopiedApplyLink(false), 2200);
+    } catch {
+      // ignore clipboard errors in restricted contexts
+    }
+    onNotify(
+      '전 교직원용 무서버 신청 포털 링크(#apply=...)를 생성·복사했습니다. 메신저에 공유하세요!',
+      'success',
+    );
+  };
+
+  const handleImportExtractedTickets = () => {
+    if (extractedBulk.tickets.length === 0) return;
+    const { addedCount } = onImportTickets(extractedBulk.tickets);
+    if (addedCount > 0) {
+      setBulkTicketText('');
+      setActiveTab('inbox');
+    }
+  };
+
   return (
     <ModalDialog
       open={open}
@@ -224,6 +282,19 @@ export const RequestPortalModal: React.FC<RequestPortalModalProps> = ({
 
             <button
               type="button"
+              onClick={() => setActiveTab('tickets')}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-bold transition-colors ${
+                activeTab === 'tickets'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Ticket className="h-3.5 w-3.5 text-indigo-600" />
+              무서버 신청 배포 · 티켓 일괄 접수
+            </button>
+
+            <button
+              type="button"
               onClick={() => setActiveTab('submit')}
               className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-bold transition-colors ${
                 activeTab === 'submit'
@@ -232,7 +303,7 @@ export const RequestPortalModal: React.FC<RequestPortalModalProps> = ({
               }`}
             >
               <Send className="h-3.5 w-3.5" />
-              교직원 대관 신청서 작성
+              직접 신청서 작성
             </button>
 
             <button
@@ -365,6 +436,130 @@ export const RequestPortalModal: React.FC<RequestPortalModalProps> = ({
                 );
               })
             )}
+          </div>
+        )}
+
+        {/* 탭 1.5: 무서버 교직원 신청 포털 배포 & RSREQ 티켓 일괄 접수 */}
+        {activeTab === 'tickets' && (
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+            <div className="rounded-2xl border border-indigo-200 bg-indigo-50/60 p-4 space-y-3">
+              <div className="flex items-center gap-2 text-indigo-950">
+                <Link2 className="h-4 w-4 text-indigo-600 shrink-0" />
+                <h2 className="text-sm font-extrabold">
+                  1단계. 전 교직원에게 신청 포털 링크 배포 (#apply)
+                </h2>
+              </div>
+              <p className="text-xs leading-relaxed text-indigo-900/85">
+                백엔드·로그인 없이 현재 학교의 전체 공간({rooms.length}개)과 점유 시간표를 압축한 신청 전용 URL을 생성합니다.
+                선생님들이 각자 PC·스마트폰에서 링크를 열어 빈 시간을 보고 신청하면{' '}
+                <code className="rounded bg-white px-1 py-0.5 font-mono">RSREQ:v1:...</code> 티켓이 만들어집니다.
+              </p>
+
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => void handleGenerateAndCopyApplyLink()}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-indigo-700"
+                >
+                  {copiedApplyLink ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                  {copiedApplyLink ? '포털 링크 복사됨!' : '교직원 신청 포털 링크 생성·복사'}
+                </button>
+
+                {applyPortalUrl && (
+                  <a
+                    href={applyPortalUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-300 bg-white px-3 py-2 text-xs font-bold text-indigo-800 hover:bg-indigo-50"
+                  >
+                    <ExternalLink className="h-3.5 w-3.5" />
+                    신청 포털 새 탭에서 열기
+                  </a>
+                )}
+              </div>
+
+              {applyPortalUrl && (
+                <div className="rounded-xl border border-indigo-200 bg-white p-2.5 text-[11px] font-mono text-slate-600 break-all max-h-24 overflow-y-auto">
+                  {applyPortalUrl}
+                </div>
+              )}
+            </div>
+
+            <div className="rounded-2xl border border-emerald-200 bg-emerald-50/40 p-4 space-y-3">
+              <div className="flex items-center gap-2 text-emerald-950">
+                <Ticket className="h-4 w-4 text-emerald-600 shrink-0" />
+                <h2 className="text-sm font-extrabold">
+                  2단계. 메신저 신청 티켓(RSREQ) 일괄 붙여넣기
+                </h2>
+              </div>
+              <p className="text-xs text-slate-600">
+                쿨메신저·카카오톡·이메일로 받은 여러 선생님의 메시지를 그대로 붙여넣으세요.{' '}
+                <code className="rounded bg-white px-1 py-0.5 font-mono">RSREQ:v1:...</code> 코드와{' '}
+                <code className="rounded bg-white px-1 py-0.5 font-mono">#inbox-add=...</code> 링크를 자동 추출·중복 제거합니다.
+              </p>
+
+              <textarea
+                aria-label="메신저 신청 티켓 붙여넣기"
+                rows={4}
+                value={bulkTicketText}
+                onChange={(e) => setBulkTicketText(e.target.value)}
+                placeholder="여러 선생님이 보낸 메신저 대화 내용이나 RSREQ:v1:... 코드를 통째로 붙여넣으세요."
+                className="w-full rounded-xl border border-slate-300 bg-white p-3 text-xs font-mono text-slate-800 focus:border-emerald-500"
+              />
+
+              {bulkTicketText.trim() && (
+                <div className="space-y-2">
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-bold">
+                    <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 text-emerald-800">
+                      신규 추출 {extractedBulk.tickets.length}건
+                    </span>
+                    {extractedBulk.duplicateCount > 0 && (
+                      <span className="rounded-full bg-slate-200 px-2.5 py-0.5 text-slate-700">
+                        중복 제외 {extractedBulk.duplicateCount}건
+                      </span>
+                    )}
+                    {extractedBulk.invalidCount > 0 && (
+                      <span className="rounded-full bg-rose-100 px-2.5 py-0.5 text-rose-800">
+                        손상 코드 {extractedBulk.invalidCount}건
+                      </span>
+                    )}
+                  </div>
+
+                  {extractedBulk.tickets.length > 0 && (
+                    <div className="max-h-36 overflow-y-auto space-y-1.5 rounded-xl border border-emerald-200 bg-white p-2.5">
+                      {extractedBulk.tickets.map((t) => {
+                        const rName = roomMap.get(t.draft.booking.roomId)?.name ?? t.draft.booking.roomId;
+                        return (
+                          <div
+                            key={t.fingerprint}
+                            className="flex items-center justify-between gap-2 text-xs border-b border-slate-100 pb-1 last:border-b-0 last:pb-0"
+                          >
+                            <span className="font-bold text-slate-900 truncate">
+                              [{PRIORITY_META[t.draft.booking.priority].code}] {t.draft.booking.title}
+                            </span>
+                            <span className="text-[11px] text-slate-500 shrink-0">
+                              {rName} · {DAY_LABELS[t.draft.booking.day]}{' '}
+                              {formatTimeRange(t.draft.booking.startMin, t.draft.booking.endMin)} ·{' '}
+                              {t.draft.booking.requester}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <button
+                type="button"
+                disabled={extractedBulk.tickets.length === 0}
+                onClick={handleImportExtractedTickets}
+                className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-45"
+              >
+                <CheckCircle2 className="h-4 w-4" />
+                추출된 {extractedBulk.tickets.length}건 신청함에 일괄 접수
+              </button>
+            </div>
           </div>
         )}
 
@@ -591,6 +786,17 @@ export const RequestPortalModal: React.FC<RequestPortalModalProps> = ({
                 >
                   <Upload className="h-3.5 w-3.5" />
                   JSON 스냅샷 복원
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onOpenFileSync();
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-teal-300 bg-teal-50 px-3.5 py-2 text-xs font-bold text-teal-900 hover:bg-teal-100"
+                >
+                  <FolderSync className="h-3.5 w-3.5 text-teal-700" />
+                  로컬 파일 자동 연동 · 스마트 병합 열기
                 </button>
               </div>
             </div>

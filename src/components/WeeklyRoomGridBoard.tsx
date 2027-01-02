@@ -5,11 +5,15 @@ import {
   Building2,
   Calendar,
   CalendarDays,
+  CheckSquare,
   GripVertical,
   LayoutGrid,
   Lock,
   Plus,
   Search,
+  Square,
+  Trash2,
+  Unlock,
   UserCheck,
   Users,
   Wrench,
@@ -59,6 +63,14 @@ interface WeeklyRoomGridBoardProps {
     startMin: number;
     endMin: number;
   }) => void;
+  onBulkUpdate?: (
+    ids: string[],
+    op:
+      | { type: 'delete' }
+      | { type: 'lock'; locked: boolean }
+      | { type: 'department'; department: string }
+      | { type: 'move_day'; day: DayOfWeek },
+  ) => void;
 }
 
 const CONFLICT_TYPE_SHORT: Record<RoomConflict['type'], string> = {
@@ -92,6 +104,7 @@ export const WeeklyRoomGridBoard: React.FC<WeeklyRoomGridBoardProps> = ({
   onMoveBooking,
   onEditBooking,
   onCreateAtSlot,
+  onBulkUpdate,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [priorityFilter, setPriorityFilter] = useState<PriorityLevel | 'all' | 'conflicts'>('all');
@@ -99,6 +112,19 @@ export const WeeklyRoomGridBoard: React.FC<WeeklyRoomGridBoardProps> = ({
   const [selectedTeacher, setSelectedTeacher] = useState<string>('');
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const [dropTargetKey, setDropTargetKey] = useState<string | null>(null);
+  const [bulkMode, setBulkMode] = useState(false);
+  const [selectedBookingIds, setSelectedBookingIds] = useState<Set<string>>(new Set());
+  const [bulkDeptInput, setBulkDeptInput] = useState('');
+  const [bulkMoveDay, setBulkMoveDay] = useState<DayOfWeek>('fri');
+
+  const toggleSelectBooking = (id: string) => {
+    setSelectedBookingIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
 
   const roomMap = useMemo(() => new Map(rooms.map((r) => [r.id, r])), [rooms]);
   const activeRoom = rooms.find((r) => r.id === selectedRoomId) ?? rooms[0];
@@ -205,11 +231,12 @@ export const WeeklyRoomGridBoard: React.FC<WeeklyRoomGridBoardProps> = ({
     const hasCritical = criticalIssues.length > 0;
     const isLocked = booking.priority === 1 || booking.locked;
     const roomName = roomMap.get(booking.roomId)?.name ?? booking.roomId;
+    const isBulkSelected = bulkMode && selectedBookingIds.has(booking.id);
 
     return (
       <div
         key={booking.id}
-        draggable={!isLocked}
+        draggable={!isLocked && !bulkMode}
         onDragStart={(e) => handleDragStart(e, booking)}
         onDragEnd={() => {
           setDraggingId(null);
@@ -217,14 +244,19 @@ export const WeeklyRoomGridBoard: React.FC<WeeklyRoomGridBoardProps> = ({
         }}
         onClick={(e) => {
           e.stopPropagation();
-          onEditBooking(booking);
+          if (bulkMode) {
+            toggleSelectBooking(booking.id);
+          } else {
+            onEditBooking(booking);
+          }
         }}
         role="button"
         tabIndex={0}
         onKeyDown={(e) => {
           if (e.key === 'Enter' || e.key === ' ') {
             e.preventDefault();
-            onEditBooking(booking);
+            if (bulkMode) toggleSelectBooking(booking.id);
+            else onEditBooking(booking);
           }
         }}
         title={
@@ -233,14 +265,22 @@ export const WeeklyRoomGridBoard: React.FC<WeeklyRoomGridBoardProps> = ({
             : `${booking.title} (${formatTimeRange(booking.startMin, booking.endMin)}) — 클릭하여 편집/빠른 이동`
         }
         className={`group relative rounded-lg border px-2 py-1.5 text-left transition-all select-none cursor-pointer ${
-          hasCritical
-            ? 'border-rose-500 bg-rose-50/95 text-rose-950 ring-1 ring-rose-300 conflict-card-pulse'
-            : `${pMeta.cardClass} hover:shadow-sm`
+          isBulkSelected
+            ? 'border-indigo-600 bg-indigo-50 ring-2 ring-indigo-300 text-indigo-950'
+            : hasCritical
+              ? 'border-rose-500 bg-rose-50/95 text-rose-950 ring-1 ring-rose-300 conflict-card-pulse'
+              : `${pMeta.cardClass} hover:shadow-sm`
         } ${draggingId === booking.id ? 'opacity-45 scale-[0.98]' : ''}`}
       >
         <div className="flex items-start justify-between gap-1">
           <div className="flex items-center gap-1 min-w-0">
-            {isLocked ? (
+            {bulkMode ? (
+              isBulkSelected ? (
+                <CheckSquare className="h-3.5 w-3.5 shrink-0 text-indigo-600" />
+              ) : (
+                <Square className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+              )
+            ) : isLocked ? (
               <Lock className="h-3 w-3 shrink-0 text-slate-600" aria-label="P1 고정" />
             ) : (
               <GripVertical className="h-3 w-3 shrink-0 text-slate-400 group-hover:text-slate-600" />
@@ -442,8 +482,142 @@ export const WeeklyRoomGridBoard: React.FC<WeeklyRoomGridBoardProps> = ({
               );
             })}
           </div>
+
+          {onBulkUpdate && (
+            <button
+              type="button"
+              onClick={() => {
+                setBulkMode((v) => !v);
+                setSelectedBookingIds(new Set());
+              }}
+              aria-pressed={bulkMode}
+              className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-bold transition-colors ${
+                bulkMode
+                  ? 'border-indigo-600 bg-indigo-600 text-white'
+                  : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+              }`}
+            >
+              <CheckSquare className="h-3.5 w-3.5" />
+              {bulkMode ? `일괄 편집 중 (${selectedBookingIds.size})` : '다중 선택'}
+            </button>
+          )}
         </search>
       </div>
+
+      {/* Track 4: 다중 선택 일괄 편집 액션바 */}
+      {bulkMode && onBulkUpdate && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border-2 border-indigo-300 bg-indigo-50/90 px-4 py-2.5 text-xs shadow-xs">
+          <div className="flex items-center gap-2 font-bold text-indigo-950">
+            <CheckSquare className="h-4 w-4 text-indigo-600" />
+            <span>
+              일정 카드를 클릭해 선택하세요 ({selectedBookingIds.size}건 선택됨)
+            </span>
+            {selectedBookingIds.size > 0 && (
+              <button
+                type="button"
+                onClick={() => setSelectedBookingIds(new Set())}
+                className="text-[11px] font-semibold text-indigo-700 underline"
+              >
+                선택 해제
+              </button>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              disabled={selectedBookingIds.size === 0}
+              onClick={() => {
+                onBulkUpdate(Array.from(selectedBookingIds), { type: 'lock', locked: true });
+                setSelectedBookingIds(new Set());
+              }}
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 font-bold text-slate-800 hover:bg-slate-100 disabled:opacity-45"
+            >
+              <Lock className="h-3 w-3" />
+              고정 잠금
+            </button>
+            <button
+              type="button"
+              disabled={selectedBookingIds.size === 0}
+              onClick={() => {
+                onBulkUpdate(Array.from(selectedBookingIds), { type: 'lock', locked: false });
+                setSelectedBookingIds(new Set());
+              }}
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 font-bold text-slate-800 hover:bg-slate-100 disabled:opacity-45"
+            >
+              <Unlock className="h-3 w-3" />
+              잠금 해제
+            </button>
+
+            <div className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-1.5 py-0.5">
+              <select
+                aria-label="일괄 이동 요일"
+                value={bulkMoveDay}
+                onChange={(e) => setBulkMoveDay(e.target.value as DayOfWeek)}
+                className="bg-transparent text-xs font-semibold text-slate-700"
+              >
+                {DAY_ORDER.map((d) => (
+                  <option key={d} value={d}>
+                    {DAY_LABELS[d]}요일
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                disabled={selectedBookingIds.size === 0}
+                onClick={() => {
+                  onBulkUpdate(Array.from(selectedBookingIds), {
+                    type: 'move_day',
+                    day: bulkMoveDay,
+                  });
+                  setSelectedBookingIds(new Set());
+                }}
+                className="rounded bg-indigo-600 px-2 py-0.5 text-[11px] font-bold text-white hover:bg-indigo-700 disabled:opacity-45"
+              >
+                요일 이동
+              </button>
+            </div>
+
+            <div className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-1.5 py-0.5">
+              <input
+                aria-label="일괄 변경 부서명"
+                value={bulkDeptInput}
+                onChange={(e) => setBulkDeptInput(e.target.value)}
+                placeholder="부서명 입력"
+                className="w-24 bg-transparent text-xs text-slate-800 focus:outline-none"
+              />
+              <button
+                type="button"
+                disabled={selectedBookingIds.size === 0 || !bulkDeptInput.trim()}
+                onClick={() => {
+                  onBulkUpdate(Array.from(selectedBookingIds), {
+                    type: 'department',
+                    department: bulkDeptInput,
+                  });
+                  setBulkDeptInput('');
+                  setSelectedBookingIds(new Set());
+                }}
+                className="rounded bg-teal-600 px-2 py-0.5 text-[11px] font-bold text-white hover:bg-teal-700 disabled:opacity-45"
+              >
+                부서 변경
+              </button>
+            </div>
+
+            <button
+              type="button"
+              disabled={selectedBookingIds.size === 0}
+              onClick={() => {
+                onBulkUpdate(Array.from(selectedBookingIds), { type: 'delete' });
+                setSelectedBookingIds(new Set());
+              }}
+              className="inline-flex items-center gap-1 rounded-lg bg-rose-600 px-2.5 py-1 font-bold text-white hover:bg-rose-700 disabled:opacity-45"
+            >
+              <Trash2 className="h-3 w-3" />
+              선택 삭제
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* 뷰 1: 특별실별 주간 타임테이블 */}
       {viewMode === 'room-week' && activeRoom && (

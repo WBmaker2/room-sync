@@ -51,7 +51,20 @@ import {
   saveSnapshotToDb,
   saveWorkspaceToDb,
 } from '../services/storage/roomDb';
-import { createTabSyncChannel } from '../services/collab/collabSyncService';
+import {
+  createTabSyncChannel,
+  exportWorkspaceJson,
+} from '../services/collab/collabSyncService';
+import {
+  DecodedRequestTicket,
+  buildRequestFingerprint,
+} from '../services/collab/serverlessRequestCodec';
+import { WorkspaceBundle } from '../services/collab/workspaceDiff';
+import {
+  LocalFileHandleLike,
+  writeToBoundFile,
+} from '../services/storage/localFileSync';
+import type { SchoolOnboardingPreset } from '../components/SchoolOnboardingModal';
 
 export interface ToastNotice {
   id: number;
@@ -87,6 +100,12 @@ export function useRoomSchedule() {
   const [isSolving, setIsSolving] = useState(false);
   const [resolutionResult, setResolutionResult] = useState<ResolutionPipelineResult | null>(null);
   const [toast, setToast] = useState<ToastNotice | null>(null);
+
+  // Track 2: 로컬/공유 폴더 파일 직접 연동 (File System Access API) 상태
+  const [boundFileHandle, setBoundFileHandle] = useState<LocalFileHandleLike | null>(null);
+  const [autoSaveBoundFile, setAutoSaveBoundFile] = useState<boolean>(true);
+  const [lastFileSavedAt, setLastFileSavedAt] = useState<string | null>(null);
+  const [unsavedChangesSinceBackup, setUnsavedChangesSinceBackup] = useState<number>(0);
 
   const notify = useCallback((message: string, tone: ToastNotice['tone'] = 'info') => {
     setToast({ id: Date.now(), tone, message });
@@ -195,6 +214,7 @@ export function useRoomSchedule() {
 
     if (!applyingRemoteRef.current) {
       tabChannelRef.current?.broadcast({ rooms, bookings, requests, semesterMeta });
+      setUnsavedChangesSinceBackup((c) => c + 1);
     }
   }, [
     rooms,
@@ -206,6 +226,31 @@ export function useRoomSchedule() {
     semesterMeta,
     activeSemesterId,
     hydrated,
+  ]);
+
+  // Track 2: 연결된 로컬/공유 폴더 파일 디바운스 자동 저장
+  useEffect(() => {
+    if (!hydrated || !boundFileHandle || !autoSaveBoundFile) return;
+    const timer = window.setTimeout(() => {
+      const json = exportWorkspaceJson({ rooms, bookings, requests, semesterMeta });
+      void writeToBoundFile(boundFileHandle, json)
+        .then(() => {
+          setLastFileSavedAt(new Date().toISOString());
+          setUnsavedChangesSinceBackup(0);
+        })
+        .catch(() => {
+          // 권한 만료 등은 수동 저장 시 안내
+        });
+    }, 1500);
+    return () => window.clearTimeout(timer);
+  }, [
+    hydrated,
+    boundFileHandle,
+    autoSaveBoundFile,
+    rooms,
+    bookings,
+    requests,
+    semesterMeta,
   ]);
 
   const timeSlots = useMemo(() => getActiveTimeSlots(semesterMeta), [semesterMeta]);
@@ -722,6 +767,196 @@ export function useRoomSchedule() {
     [bookings, pushHistory, recordAudit],
   );
 
+  // Track 2: 스마트 Diff·Merge 적용
+  const applyMergedWorkspace = useCallback(
+    (next: WorkspaceBundle, auditSummary: string, toastMsg: string) => {
+      pushHistory(bookings);
+      setRooms(next.rooms);
+      setBookings(next.bookings);
+      setRequests(next.requests);
+      setSemesterMeta(next.semesterMeta);
+      setResolutionResult(null);
+      recordAudit('import', auditSummary, next.bookings.length);
+      notify(toastMsg, 'success');
+    },
+    [bookings, pushHistory, recordAudit, notify],
+  );
+
+  const bindLocalFileHandle = useCallback(
+    (handle: LocalFileHandleLike | null, savedAt?: string) => {
+      setBoundFileHandle(handle);
+      if (savedAt) {
+        setLastFileSavedAt(savedAt);
+        setUnsavedChangesSinceBackup(0);
+      }
+    },
+    [],
+  );
+
+  const markBackedUp = useCallback((savedAt?: string) => {
+    setLastFileSavedAt(savedAt ?? new Date().toISOString());
+    setUnsavedChangesSinceBackup(0);
+  }, []);
+
+  // Track 1: 무서버 RSREQ 티켓 일괄 접수 (중복 자동 필터링)
+  const importTicketsBatch = useCallback(
+    (tickets: DecodedRequestTicket[]): { addedCount: number; skippedCount: number } => {
+      const existingFingerprints = new Set(
+        requests.map((r) => buildRequestFingerprint({ purpose: r.purpose, booking: r.booking })),
+      );
+      const validRoomIds = new Set(rooms.map((r) => r.id));
+      const fallbackRoomId = rooms[0]?.id ?? '';
+
+      const newItems: BookingRequest[] = [];
+      let skippedCount = 0;
+
+      for (const t of tickets) {
+        if (existingFingerprints.has(t.fingerprint)) {
+          skippedCount++;
+          continue;
+        }
+        existingFingerprints.add(t.fingerprint);
+        newItems.push({
+          id: `req-tk-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          status: 'pending',
+          submittedAt: t.createdAt ?? new Date().toISOString(),
+          purpose: t.draft.purpose,
+          booking: {
+            ...t.draft.booking,
+            roomId: validRoomIds.has(t.draft.booking.roomId)
+              ? t.draft.booking.roomId
+              : fallbackRoomId,
+          },
+        });
+      }
+
+      if (newItems.length > 0) {
+        setRequests((prev) => [...newItems, ...prev]);
+        recordAudit(
+          'import',
+          `무서버 신청 티켓 일괄 접수 (${newItems.length}건 추가 · 중복 ${skippedCount}건 제외)`,
+          newItems.length,
+        );
+        notify(
+          `무서버 신청 티켓 ${newItems.length}건을 승인함에 접수했습니다.${
+            skippedCount > 0 ? ` (중복 ${skippedCount}건 제외)` : ''
+          }`,
+          'success',
+        );
+      } else {
+        notify('새로 접수할 신청 티켓이 없습니다 (모두 이미 접수된 항목).', 'info');
+      }
+
+      return { addedCount: newItems.length, skippedCount };
+    },
+    [requests, rooms, recordAudit, notify],
+  );
+
+  // Track 4: 우리 학교 30초 세팅 마법사 적용
+  const applyOnboardingPreset = useCallback(
+    (preset: SchoolOnboardingPreset) => {
+      pushHistory(bookings);
+      const pickedIds = new Set(preset.rooms.map((r) => r.id));
+      const nextBookings =
+        preset.startMode === 'empty'
+          ? []
+          : remapBookingsToNewBellSchedule(
+              createSampleBookings().filter((b) => pickedIds.has(b.roomId)),
+              DEFAULT_SEMESTER_META.timeSlots ?? [],
+              preset.semesterMeta.timeSlots ?? [],
+            );
+
+      setRooms(preset.rooms);
+      setSemesterMeta(preset.semesterMeta);
+      setBookings(nextBookings);
+      setRequests(preset.startMode === 'empty' ? [] : createSampleRequests());
+      setActiveWeekMonday(null);
+      setResolutionResult(null);
+      recordAudit(
+        'settings_change',
+        `우리 학교 세팅 완료: ${preset.semesterMeta.schoolName} (${preset.rooms.length}개 공간 · ${
+          preset.startMode === 'empty' ? '빈 시간표' : `샘플 ${nextBookings.length}건`
+        })`,
+        nextBookings.length,
+      );
+      notify(
+        `'${preset.semesterMeta.schoolName}' 맞춤 세팅이 완료되었습니다 (${preset.rooms.length}개 공간 · 일정 ${nextBookings.length}건).`,
+        'success',
+      );
+    },
+    [bookings, pushHistory, recordAudit, notify],
+  );
+
+  // Track 4: 다중 선택 일괄 편집 (단일 Undo 스냅샷)
+  const bulkUpdateBookings = useCallback(
+    (
+      ids: string[],
+      op:
+        | { type: 'delete' }
+        | { type: 'lock'; locked: boolean }
+        | { type: 'department'; department: string }
+        | { type: 'move_day'; day: DayOfWeek },
+    ) => {
+      if (ids.length === 0) return;
+      const targetSet = new Set(ids);
+      pushHistory(bookings);
+
+      if (op.type === 'delete') {
+        const deletable = bookings.filter((b) => targetSet.has(b.id) && b.priority !== 1 && !b.locked);
+        const lockedSkipped = ids.length - deletable.length;
+        const delIds = new Set(deletable.map((b) => b.id));
+        setBookings((prev) => prev.filter((b) => !delIds.has(b.id)));
+        setResolutionResult(null);
+        recordAudit('booking_delete', `일괄 삭제 ${deletable.length}건 (P1 고정 ${lockedSkipped}건 보호)`, deletable.length);
+        notify(
+          `선택 일정 ${deletable.length}건을 삭제했습니다.${
+            lockedSkipped > 0 ? ` (P1 고정 ${lockedSkipped}건은 보호됨)` : ''
+          }`,
+          'info',
+        );
+      } else if (op.type === 'lock') {
+        setBookings((prev) =>
+          prev.map((b) =>
+            targetSet.has(b.id)
+              ? { ...b, locked: op.locked || b.priority === 1 }
+              : b,
+          ),
+        );
+        setResolutionResult(null);
+        recordAudit(
+          'booking_edit',
+          `일괄 잠금 상태 변경: ${ids.length}건 → ${op.locked ? '고정 잠금' : '잠금 해제'}`,
+          ids.length,
+        );
+        notify(
+          `${ids.length}건 일정을 ${op.locked ? '고정 잠금' : '잠금 해제(P1 제외)'} 처리했습니다.`,
+          'success',
+        );
+      } else if (op.type === 'department') {
+        const nextDept = op.department.trim();
+        if (!nextDept) return;
+        setBookings((prev) =>
+          prev.map((b) => (targetSet.has(b.id) ? { ...b, department: nextDept } : b)),
+        );
+        recordAudit('booking_edit', `일괄 부서 변경: ${ids.length}건 → '${nextDept}'`, ids.length);
+        notify(`${ids.length}건 일정의 부서를 '${nextDept}'(으)로 변경했습니다.`, 'success');
+      } else if (op.type === 'move_day') {
+        let moved = 0;
+        setBookings((prev) =>
+          prev.map((b) => {
+            if (!targetSet.has(b.id) || b.priority === 1 || b.locked) return b;
+            moved++;
+            return { ...b, day: op.day };
+          }),
+        );
+        setResolutionResult(null);
+        recordAudit('booking_move', `일괄 요일 이동: ${moved}건 → ${op.day}`, moved);
+        notify(`${moved}건 일정의 요일을 일괄 이동했습니다.`, 'success');
+      }
+    },
+    [bookings, pushHistory, recordAudit, notify],
+  );
+
   const saveRoomsMaster = useCallback(
     (nextRooms: RoomSpec[]) => {
       setRooms(nextRooms);
@@ -871,7 +1106,19 @@ export function useRoomSchedule() {
     submitRequest,
     approveRequest,
     rejectRequest,
+    importTicketsBatch,
     restoreWorkspace,
+    applyMergedWorkspace,
+    boundFileHandle,
+    boundFileName: boundFileHandle?.name ?? null,
+    autoSaveBoundFile,
+    setAutoSaveBoundFile,
+    lastFileSavedAt,
+    unsavedChangesSinceBackup,
+    bindLocalFileHandle,
+    markBackedUp,
+    applyOnboardingPreset,
+    bulkUpdateBookings,
     saveRoomsMaster,
     resetToSampleData,
     generateResolutions,

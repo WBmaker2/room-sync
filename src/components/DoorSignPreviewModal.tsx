@@ -2,14 +2,17 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   Archive,
   Calendar,
+  Copy,
   Download,
   FileCheck2,
   FileText,
   Loader2,
+  Megaphone,
   Printer,
   QrCode,
 } from 'lucide-react';
 import {
+  AcademicBlockout,
   BookingItem,
   DAY_LABELS,
   DAY_ORDER,
@@ -35,6 +38,10 @@ import {
   computeExternalPermitSummary,
 } from '../services/export/externalPermitHwpxBuilder';
 import {
+  buildWeeklyNoticeHwpx,
+  buildWeeklyNoticeSummary,
+} from '../services/export/weeklyNoticeHwpxBuilder';
+import {
   buildRoomIcsCalendar,
   downloadTextFile,
 } from '../services/export/roomIcsExporter';
@@ -45,6 +52,8 @@ interface DoorSignPreviewModalProps {
   onClose: () => void;
   rooms: RoomSpec[];
   bookings: BookingItem[];
+  blockouts?: AcademicBlockout[];
+  activeWeekMonday?: string | null;
   semesterMeta: SemesterMeta;
   onUpdateSemesterMeta: (meta: SemesterMeta) => void;
   initialRoomId: string;
@@ -56,6 +65,8 @@ export const DoorSignPreviewModal: React.FC<DoorSignPreviewModalProps> = ({
   onClose,
   rooms,
   bookings,
+  blockouts = [],
+  activeWeekMonday = null,
   semesterMeta,
   onUpdateSemesterMeta,
   initialRoomId,
@@ -171,6 +182,45 @@ export const DoorSignPreviewModal: React.FC<DoorSignPreviewModalProps> = ({
     );
     downloadTextFile(icsContent, fileName, 'text/calendar;charset=utf-8');
     onNotify(`'${fileName}' 캘린더(.ics)를 내려받았습니다.`, 'success');
+  };
+
+  const handleCopyWeeklyNoticeText = async () => {
+    const summary = buildWeeklyNoticeSummary({
+      rooms,
+      bookings,
+      blockouts,
+      semesterMeta,
+      activeWeekMonday,
+    });
+    try {
+      await navigator.clipboard.writeText(summary.messengerText);
+      onNotify('교직원 메신저용 주간 대관 확정 안내문을 클립보드에 복사했습니다.', 'success');
+    } catch {
+      downloadTextFile(
+        summary.messengerText,
+        `${sanitizeFileName(semesterMeta.schoolName)}_주간대관안내문.txt`,
+        'text/plain;charset=utf-8',
+      );
+      onNotify('주간 대관 확정 안내문 텍스트 파일을 내려받았습니다.', 'success');
+    }
+  };
+
+  const handleDownloadWeeklyNoticeHwpx = async () => {
+    setBusyAction('notice');
+    try {
+      const { bytes } = await buildWeeklyNoticeHwpx({
+        rooms,
+        bookings,
+        blockouts,
+        semesterMeta,
+        activeWeekMonday,
+      });
+      const fileName = `${sanitizeFileName(semesterMeta.schoolName)}_${sanitizeFileName(semesterMeta.semesterLabel)}_주간대관확정안내문.hwpx`;
+      triggerBinaryDownload(bytes, fileName, HWPX_MIMETYPE);
+      onNotify(`'${fileName}' 주간 대관 확정 안내문(.hwpx)을 내려받았습니다.`, 'success');
+    } finally {
+      setBusyAction(null);
+    }
   };
 
   return (
@@ -323,6 +373,40 @@ export const DoorSignPreviewModal: React.FC<DoorSignPreviewModalProps> = ({
               )}
               외부개방 허가서·대장 .hwpx 다운로드
             </button>
+          </div>
+
+          {/* 교직원 주간 대관 확정 안내문 (.hwpx & 메신저 공지 복사) */}
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-indigo-200 bg-indigo-50/70 px-3.5 py-2.5 text-xs">
+            <div className="flex flex-wrap items-center gap-2 text-indigo-950">
+              <Megaphone className="h-4 w-4 text-indigo-600 shrink-0" />
+              <span className="font-bold">교직원 주간 대관 확정 안내문 (공지·기안용)</span>
+              <span className="text-indigo-800">
+                P2 학사행사 · P3 방과후 · P4 외부개방 · 학사 통제를 한 번에 요약합니다.
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void handleCopyWeeklyNoticeText()}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-300 bg-white px-3 py-1.5 text-xs font-bold text-indigo-800 hover:bg-indigo-100"
+              >
+                <Copy className="h-3.5 w-3.5" />
+                메신저 공지문 복사
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleDownloadWeeklyNoticeHwpx()}
+                disabled={busyAction !== null}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-indigo-700 disabled:opacity-50"
+              >
+                {busyAction === 'notice' ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <FileText className="h-3.5 w-3.5" />
+                )}
+                주간 확정 안내문 .hwpx
+              </button>
+            </div>
           </div>
         </div>
 
